@@ -79,6 +79,25 @@ export interface ImagePoint {
   y: number;
 }
 
+/** Axis-aligned pixel rectangle used to focus quality metrics on the eyes. */
+export interface FrameBounds {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+/** Per-eye search window; derived from the photo instead of a fixed template. */
+interface EyeRoi {
+  cx: number;
+  cy: number;
+  rx: number;
+  ry: number;
+  /** Optional hard stop at the midline so the two pupils cannot merge. */
+  clipMinX?: number;
+  clipMaxX?: number;
+}
+
 /**
  * Any locally decoded frame the analyser can draw from. Burst capture keeps
  * full-resolution off-screen canvases in memory so no lossy re-encoding is
@@ -86,7 +105,10 @@ export interface ImagePoint {
  */
 export type OcularFrameSource = HTMLImageElement | HTMLCanvasElement | ImageBitmap;
 
-/** How the natural-resolution photo was mapped into the analysis frame. */
+/** How the natural-resolution photo is mapped into the analysis frame. */
+export type AnalysisFit = 'cover' | 'contain';
+
+/** Mapping from the natural-resolution photo into the canonical frame. */
 export interface AnalysisTransform {
   imgWidth: number;
   imgHeight: number;
@@ -213,11 +235,12 @@ export const computeLaplacianVariance = (
   map: Float32Array,
   width: number,
   height: number,
+  bounds?: FrameBounds,
 ): number => {
-  const x0 = EYE_ROI.OD.cx - EYE_ROI.OD.rx - 8;
-  const x1 = EYE_ROI.OS.cx + EYE_ROI.OS.rx + 8;
-  const y0 = EYE_ROI.OD.cy - EYE_ROI.OD.ry - 8;
-  const y1 = EYE_ROI.OD.cy + EYE_ROI.OD.ry + 8;
+  const x0 = bounds?.x0 ?? EYE_ROI.OD.cx - EYE_ROI.OD.rx - 8;
+  const x1 = bounds?.x1 ?? EYE_ROI.OS.cx + EYE_ROI.OS.rx + 8;
+  const y0 = bounds?.y0 ?? EYE_ROI.OD.cy - EYE_ROI.OD.ry - 8;
+  const y1 = bounds?.y1 ?? EYE_ROI.OD.cy + EYE_ROI.OD.ry + 8;
 
   let sum = 0;
   let sumSq = 0;
@@ -243,11 +266,12 @@ export const computeLuminanceStdDev = (
   map: Float32Array,
   width: number,
   height: number,
+  bounds?: FrameBounds,
 ): number => {
-  const x0 = EYE_ROI.OD.cx - EYE_ROI.OD.rx - 8;
-  const x1 = EYE_ROI.OS.cx + EYE_ROI.OS.rx + 8;
-  const y0 = EYE_ROI.OD.cy - EYE_ROI.OD.ry - 8;
-  const y1 = EYE_ROI.OD.cy + EYE_ROI.OD.ry + 8;
+  const x0 = bounds?.x0 ?? EYE_ROI.OD.cx - EYE_ROI.OD.rx - 8;
+  const x1 = bounds?.x1 ?? EYE_ROI.OS.cx + EYE_ROI.OS.rx + 8;
+  const y0 = bounds?.y0 ?? EYE_ROI.OD.cy - EYE_ROI.OD.ry - 8;
+  const y1 = bounds?.y1 ?? EYE_ROI.OD.cy + EYE_ROI.OD.ry + 8;
 
   let sum = 0;
   let sumSq = 0;
@@ -280,6 +304,216 @@ const median = (values: number[]): number | null => {
   return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 };
 
+interface DarkBlob {
+  area: number;
+  cx: number;
+  cy: number;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  meanLum: number;
+}
+
+/**
+ * Connected dark regions over the whole analysis frame. This is deliberately
+ * cheap and coarse: it only proposes the left/right eye pair, then the precise
+ * per-eye detector refines the pupil, reflex and lid inside each ROI.
+ */
+const findDarkBlobs = (
+  map: Float32Array,
+  width: number,
+  height: number,
+  threshold: number,
+): DarkBlob[] => {
+  const visited = new Uint8Array(width * height);
+  const stack = new Int32Array(width * height);
+  const blobs: DarkBlob[] = [];
+
+  for (let start = 0; start < map.length; start += 1) {
+    if (visited[start] || map[start] > threshold) continue;
+
+    let top = 0;
+    stack[top] = start;
+    top += 1;
+    visited[start] = 1;
+
+    let area = 0;
+    let sumX = 0;
+    let sumY = 0;
+    let sumLum = 0;
+    let minX = width;
+    let maxX = 0;
+    let minY = height;
+    let maxY = 0;
+
+    while (top > 0) {
+      top -= 1;
+      const index = stack[top];
+      const x = index % width;
+      const y = (index - x) / width;
+      const luminance = map[index];
+
+      area += 1;
+      sumX += x;
+      sumY += y;
+      sumLum += luminance;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+
+      const nx0 = Math.max(0, x - 1);
+      const nx1 = Math.min(width - 1, x + 1);
+      const ny0 = Math.max(0, y - 1);
+      const ny1 = Math.min(height - 1, y + 1);
+      for (let ny = ny0; ny <= ny1; ny += 1) {
+        for (let nx = nx0; nx <= nx1; nx += 1) {
+          const neighbour = ny * width + nx;
+          if (visited[neighbour] || map[neighbour] > threshold) continue;
+          visited[neighbour] = 1;
+          stack[top] = neighbour;
+          top += 1;
+        }
+      }
+    }
+
+    blobs.push({
+      area,
+      cx: sumX / area,
+      cy: sumY / area,
+      minX,
+      maxX,
+      minY,
+      maxY,
+      meanLum: sumLum / area,
+    });
+  }
+
+  return blobs;
+};
+
+/**
+ * Finds the most plausible pair of pupils anywhere in the frame and derives a
+ * per-eye search ROI from it. This removes the old dependency on the child
+ * filling one exact template position: a face that is smaller, larger, lower or
+ * slightly off-centre is still measured instead of falling into manual mode.
+ */
+const locateEyeRois = (
+  map: Float32Array,
+  width: number,
+  height: number,
+): Record<EyeKey, EyeRoi> | null => {
+  let minLum = 1;
+  let maxLum = 0;
+  for (let index = 0; index < map.length; index += 3) {
+    const value = map[index];
+    if (value < minLum) minLum = value;
+    if (value > maxLum) maxLum = value;
+  }
+  if (maxLum - minLum < 0.08) return null;
+
+  const threshold = Math.min(0.42, Math.max(0.1, minLum + (maxLum - minLum) * 0.3));
+  const candidates = findDarkBlobs(map, width, height, threshold)
+    .filter((blob) => {
+      const blobWidth = blob.maxX - blob.minX + 1;
+      const blobHeight = blob.maxY - blob.minY + 1;
+      const aspect = blobWidth / blobHeight;
+      const fill = blob.area / (blobWidth * blobHeight);
+      return blob.area >= 12
+        && blob.area <= 6000
+        && blobWidth >= 3
+        && blobHeight >= 3
+        && blobWidth <= 140
+        && blobHeight <= 140
+        && aspect >= 0.32
+        && aspect <= 3.2
+        && fill >= 0.3
+        && blob.cy >= height * 0.05
+        && blob.cy <= height * 0.82;
+    })
+    .sort((a, b) => b.area - a.area)
+    .slice(0, 80);
+
+  if (candidates.length < 2) return null;
+
+  let bestA: DarkBlob | null = null;
+  let bestB: DarkBlob | null = null;
+  let bestScore = -Infinity;
+  const maxDy = Math.max(18, height * 0.13);
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const a = candidates[i];
+    const radiusA = Math.sqrt(a.area / Math.PI);
+    for (let j = i + 1; j < candidates.length; j += 1) {
+      const b = candidates[j];
+      const radiusB = Math.sqrt(b.area / Math.PI);
+      const dy = Math.abs(a.cy - b.cy);
+      if (dy > maxDy) continue;
+
+      const areaRatio = Math.max(a.area, b.area) / Math.min(a.area, b.area);
+      if (areaRatio > 4) continue;
+
+      const separation = Math.abs(a.cx - b.cx);
+      const separationRatio = separation / (radiusA + radiusB);
+      if (separationRatio < 1.25 || separationRatio > 10) continue;
+
+      const meanRadius = (radiusA + radiusB) / 2;
+      const darkness = 1 - Math.min(1, ((a.meanLum + b.meanLum) / 2) / Math.max(0.001, threshold));
+      const fillA = a.area / ((a.maxX - a.minX + 1) * (a.maxY - a.minY + 1));
+      const fillB = b.area / ((b.maxX - b.minX + 1) * (b.maxY - b.minY + 1));
+      const roundness = (fillA + fillB) / 2;
+      const areaScore = 1 - Math.min(1, Math.abs(Math.log(a.area / b.area)) / Math.log(4));
+      const alignScore = 1 - dy / maxDy;
+      const sepScore = 1 - Math.min(1, Math.abs(separationRatio - 4.2) / 5.8);
+      const sizeScore = 1 - Math.min(1, Math.abs(meanRadius - 13) / 18);
+      const midX = (a.cx + b.cx) / 2;
+      const centerScore = 1 - Math.min(1, Math.abs(midX - width / 2) / (width / 2));
+      const midY = (a.cy + b.cy) / 2;
+      const yScore = midY <= height * 0.62
+        ? 1
+        : 1 - Math.min(1, (midY - height * 0.62) / (height * 0.38));
+
+      const score = darkness * 2 + roundness + areaScore
+        + alignScore * 1.4 + sepScore * 1.6 + sizeScore * 0.6
+        + centerScore * 0.5 + yScore * 0.8;
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestA = a;
+        bestB = b;
+      }
+    }
+  }
+
+  if (!bestA || !bestB) return null;
+
+  const [left, right] = bestA.cx <= bestB.cx ? [bestA, bestB] : [bestB, bestA];
+  const meanRadius = (
+    Math.sqrt(left.area / Math.PI) + Math.sqrt(right.area / Math.PI)
+  ) / 2;
+  const rx = Math.round(Math.min(112, Math.max(56, meanRadius * 3.6)));
+  const ry = Math.round(Math.min(68, Math.max(34, meanRadius * 2.2)));
+  const midline = Math.round((left.cx + right.cx) / 2);
+
+  return {
+    OD: {
+      cx: Math.round(left.cx),
+      cy: Math.round(left.cy),
+      rx,
+      ry,
+      clipMaxX: midline - 2,
+    },
+    OS: {
+      cx: Math.round(right.cx),
+      cy: Math.round(right.cy),
+      rx,
+      ry,
+      clipMinX: midline + 2,
+    },
+  };
+};
+
 interface DarkComponent {
   area: number;
   cx: number;
@@ -295,13 +529,13 @@ const collectDarkComponent = (
   map: Float32Array,
   width: number,
   height: number,
-  roi: { cx: number; cy: number; rx: number; ry: number },
+  roi: EyeRoi,
   threshold: number,
   seedX: number,
   seedY: number,
 ): DarkComponent => {
-  const x0 = Math.max(0, roi.cx - roi.rx);
-  const x1 = Math.min(width - 1, roi.cx + roi.rx);
+  const x0 = Math.max(0, roi.cx - roi.rx, roi.clipMinX ?? 0);
+  const x1 = Math.min(width - 1, roi.cx + roi.rx, roi.clipMaxX ?? width - 1);
   const y0 = Math.max(0, roi.cy - roi.ry);
   const y1 = Math.min(height - 1, roi.cy + roi.ry);
   const localWidth = x1 - x0 + 1;
@@ -468,7 +702,7 @@ const findCornealReflex = (
   // sclera / limbus highlights out of the candidate set even for large pupils.
   const searchRadius = Math.max(6, Math.min(irisRadius * 0.92, 34));
   const searchRadiusSq = searchRadius * searchRadius;
-  const minSpecular = minLum + dynamicRange * 0.7;
+  const minSpecular = minLum + dynamicRange * 0.62;
 
   let peakScore = -Infinity;
   let peakX = pupil.x;
@@ -487,7 +721,7 @@ const findCornealReflex = (
 
       const index = (y * width + x) * 4;
       const whiteness = Math.min(data[index], data[index + 1], data[index + 2]) / 255;
-      if (whiteness < 0.72) continue;
+      if (whiteness < 0.62) continue;
 
       // Prefer the brightest, whitest pixel and only gently penalise distance
       // so a physiologic kappa offset is not pulled back to the pupil centre.
@@ -533,12 +767,14 @@ const findCornealReflex = (
 
 const detectEyeLandmarks = (
   blurred: Float32Array,
+  raw: Float32Array,
   data: Uint8ClampedArray,
   width: number,
   height: number,
   eye: EyeKey,
+  roiOverride?: EyeRoi,
 ): EyeLandmarks => {
-  const roi = EYE_ROI[eye];
+  const roi: EyeRoi = roiOverride ?? EYE_ROI[eye];
 
   // --- Luminance extrema and the darkest-pixel seed -----------------------
   let minLum = 1;
@@ -547,7 +783,11 @@ const detectEyeLandmarks = (
   let seedY: number = roi.cy;
 
   for (let y = Math.max(0, roi.cy - roi.ry); y <= Math.min(height - 1, roi.cy + roi.ry); y += 1) {
-    for (let x = Math.max(0, roi.cx - roi.rx); x <= Math.min(width - 1, roi.cx + roi.rx); x += 1) {
+    for (
+      let x = Math.max(0, roi.cx - roi.rx, roi.clipMinX ?? 0);
+      x <= Math.min(width - 1, roi.cx + roi.rx, roi.clipMaxX ?? width - 1);
+      x += 1
+    ) {
       if (!insideEllipse(x, y, roi)) continue;
       const value = blurred[y * width + x];
       if (value < minLum) {
@@ -564,7 +804,7 @@ const detectEyeLandmarks = (
   // --- Pupil: one connected dark component containing the darkest pixel ---
   const darkThreshold = minLum + dynamicRange * 0.2;
   const component = collectDarkComponent(blurred, width, height, roi, darkThreshold, seedX, seedY);
-  const pupilDetected = dynamicRange >= 0.06 && component.area >= 14;
+  const pupilDetected = dynamicRange >= 0.06 && component.area >= 14 && component.area <= 6000;
   const pupil: ImagePoint | null = pupilDetected
     ? { x: component.cx, y: component.cy }
     : null;
@@ -579,7 +819,7 @@ const detectEyeLandmarks = (
 
   // --- Corneal reflex (Purkinje): brightest specular blob inside the iris --
   const reflex = pupilDetected && pupil && pupilRadiusPx
-    ? findCornealReflex(blurred, data, width, height, roi, pupil, pupilRadiusPx, hvidPx, minLum, maxLum)
+    ? findCornealReflex(raw, data, width, height, roi, pupil, pupilRadiusPx, hvidPx, minLum, maxLum)
     : null;
 
   // --- Specular glare inside the pupil disc -------------------------------
@@ -659,7 +899,7 @@ const detectEyeLandmarks = (
  * the eye band filled for both portrait and landscape framing instead of leaving
  * tiny black letterbox bars that would destroy the sharpness and glare metrics.
  */
-export const buildAnalysisFrame = (image: OcularFrameSource): {
+export const buildAnalysisFrame = (image: OcularFrameSource, fit: AnalysisFit = 'cover'): {
   canvas: HTMLCanvasElement;
   transform: AnalysisTransform;
 } => {
@@ -677,7 +917,9 @@ export const buildAnalysisFrame = (image: OcularFrameSource): {
   const imgHeight = (image instanceof HTMLImageElement
     ? image.naturalHeight || image.height
     : image.height) || ANALYSIS_HEIGHT;
-  const scale = Math.max(ANALYSIS_WIDTH / imgWidth, ANALYSIS_HEIGHT / imgHeight);
+  const scale = fit === 'contain'
+    ? Math.min(ANALYSIS_WIDTH / imgWidth, ANALYSIS_HEIGHT / imgHeight)
+    : Math.max(ANALYSIS_WIDTH / imgWidth, ANALYSIS_HEIGHT / imgHeight);
   const drawWidth = imgWidth * scale;
   const drawHeight = imgHeight * scale;
   const offsetX = (ANALYSIS_WIDTH - drawWidth) / 2;
@@ -687,7 +929,9 @@ export const buildAnalysisFrame = (image: OcularFrameSource): {
   // frame. High-quality smoothing preserves sub-pixel limbus/reflex edges.
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
-  ctx.fillStyle = '#000000';
+  // Neutral mid-grey, not black: a contained portrait leaves side bars, and
+  // pure black bars were being detected as giant dark "pupils".
+  ctx.fillStyle = '#7f7f7f';
   ctx.fillRect(0, 0, ANALYSIS_WIDTH, ANALYSIS_HEIGHT);
   ctx.drawImage(image, offsetX, offsetY, drawWidth, drawHeight);
 
@@ -698,27 +942,100 @@ export const buildAnalysisFrame = (image: OcularFrameSource): {
 };
 
 /**
+ * Ranks two landmark sets so the better eye pair wins without user input.
+ * Reflexes are weighted highest because they are the hardest landmark to
+ * hallucinate and they directly drive the Hirschberg measurement.
+ */
+const scoreEyePair = (pair: Record<EyeKey, EyeLandmarks>): number => {
+  let score = 0;
+  for (const eye of ['OD', 'OS'] as EyeKey[]) {
+    const landmarks = pair[eye];
+    if (landmarks.pupil) score += 2;
+    if (landmarks.reflex) score += 3;
+    if (landmarks.hvidPx) score += 2;
+    if (landmarks.upperLid) score += 1;
+    score += landmarks.pupilConfidence ?? 0;
+  }
+  if (pair.OD.pupil && pair.OS.pupil) {
+    const dy = Math.abs(pair.OD.pupil.y - pair.OS.pupil.y);
+    if (dy < 24) score += 2;
+    const separation = Math.abs(pair.OS.pupil.x - pair.OD.pupil.x);
+    if (separation > 20 && separation < 480) score += 1;
+    if (pair.OD.reflex && pair.OS.reflex) {
+      const odOffset = Math.hypot(
+        pair.OD.reflex.x - pair.OD.pupil.x,
+        pair.OD.reflex.y - pair.OD.pupil.y,
+      );
+      const osOffset = Math.hypot(
+        pair.OS.reflex.x - pair.OS.pupil.x,
+        pair.OS.reflex.y - pair.OS.pupil.y,
+      );
+      if (odOffset < 40 && osOffset < 40) score += 2;
+    }
+  }
+  return score;
+};
+
+/**
  * Full client-side analysis of a captured/uploaded eye photo:
  * sharpness gate, glare gate, per-eye landmarks and the HVID scale factor.
  */
-export const analyzeOcularFrame = (image: OcularFrameSource): OcularFrameAnalysis => {
-  const { canvas, transform } = buildAnalysisFrame(image);
+export const analyzeOcularFrame = (
+  image: OcularFrameSource,
+  options: { fit?: AnalysisFit } = {},
+): OcularFrameAnalysis => {
+  const { canvas, transform } = buildAnalysisFrame(image, options.fit ?? 'cover');
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) throw new Error('تعذر قراءة الصورة للتحليل.');
   const imageData = ctx.getImageData(0, 0, ANALYSIS_WIDTH, ANALYSIS_HEIGHT);
   const raw = buildLuminanceMap(imageData.data, ANALYSIS_WIDTH, ANALYSIS_HEIGHT);
   const blurred = boxBlur(raw, ANALYSIS_WIDTH, ANALYSIS_HEIGHT, 2);
 
+  // The old fixed ROIs assumed the eyes landed on one exact template. Locate a
+  // plausible pupil pair first, then let the precise detector refine it; the
+  // template pair stays as a safe fallback when the photo has no clear pair.
+  const located = locateEyeRois(blurred, ANALYSIS_WIDTH, ANALYSIS_HEIGHT);
+  const fixedLandmarks = {
+    OD: detectEyeLandmarks(blurred, raw, imageData.data, ANALYSIS_WIDTH, ANALYSIS_HEIGHT, 'OD'),
+    OS: detectEyeLandmarks(blurred, raw, imageData.data, ANALYSIS_WIDTH, ANALYSIS_HEIGHT, 'OS'),
+  };
+  const dynamicLandmarks = located
+    ? {
+        OD: detectEyeLandmarks(blurred, raw, imageData.data, ANALYSIS_WIDTH, ANALYSIS_HEIGHT, 'OD', located.OD),
+        OS: detectEyeLandmarks(blurred, raw, imageData.data, ANALYSIS_WIDTH, ANALYSIS_HEIGHT, 'OS', located.OS),
+      }
+    : null;
+
+  const dynamicIsCoherent = Boolean(dynamicLandmarks && located
+    && (!dynamicLandmarks.OD.pupil
+      || Math.hypot(dynamicLandmarks.OD.pupil.x - located.OD.cx, dynamicLandmarks.OD.pupil.y - located.OD.cy) <= 26)
+    && (!dynamicLandmarks.OS.pupil
+      || Math.hypot(dynamicLandmarks.OS.pupil.x - located.OS.cx, dynamicLandmarks.OS.pupil.y - located.OS.cy) <= 26));
+
+  const landmarks = dynamicLandmarks && dynamicIsCoherent
+    && scoreEyePair(dynamicLandmarks) >= scoreEyePair(fixedLandmarks)
+    ? dynamicLandmarks
+    : fixedLandmarks;
+
+  // Measure sharpness/contrast around the eyes that were actually found, not a
+  // generic template band. A close-up and a wide classroom portrait then share
+  // the same quality semantics.
+  const pupils = [landmarks.OD.pupil, landmarks.OS.pupil]
+    .filter((point): point is ImagePoint => Boolean(point));
+  const eyeBounds: FrameBounds | undefined = pupils.length > 0
+    ? {
+        x0: Math.max(0, Math.floor(Math.min(...pupils.map((point) => point.x)) - 70)),
+        x1: Math.min(ANALYSIS_WIDTH - 1, Math.ceil(Math.max(...pupils.map((point) => point.x)) + 70)),
+        y0: Math.max(0, Math.floor(Math.min(...pupils.map((point) => point.y)) - 55)),
+        y1: Math.min(ANALYSIS_HEIGHT - 1, Math.ceil(Math.max(...pupils.map((point) => point.y)) + 55)),
+      }
+    : undefined;
+
   // Sharpness is measured on the *unblurred* luminance map: the 5×5 box blur used
   // for landmark detection destroys the high-frequency detail that actually encodes
   // motion blur, so scoring the blurred map made every classroom photo look soft.
-  const sharpness = computeLaplacianVariance(raw, ANALYSIS_WIDTH, ANALYSIS_HEIGHT);
-  const contrast = computeLuminanceStdDev(blurred, ANALYSIS_WIDTH, ANALYSIS_HEIGHT);
-
-  const landmarks = {
-    OD: detectEyeLandmarks(blurred, imageData.data, ANALYSIS_WIDTH, ANALYSIS_HEIGHT, 'OD'),
-    OS: detectEyeLandmarks(blurred, imageData.data, ANALYSIS_WIDTH, ANALYSIS_HEIGHT, 'OS'),
-  };
+  const sharpness = computeLaplacianVariance(raw, ANALYSIS_WIDTH, ANALYSIS_HEIGHT, eyeBounds);
+  const contrast = computeLuminanceStdDev(blurred, ANALYSIS_WIDTH, ANALYSIS_HEIGHT, eyeBounds);
 
   const glareRatio = Math.max(landmarks.OD.saturatedPupilRatio, landmarks.OS.saturatedPupilRatio);
 
