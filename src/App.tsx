@@ -933,6 +933,10 @@ export default function App() {
       deviceId,
     );
     const nextNumber = extractParticipantNumber(nextId) ?? 0;
+    // «كود تلقائي» pressed on a fresh, still-empty form must not silently wipe
+    // what the examiner already set for the new child (consent/gender/glasses).
+    // The full reset below only applies when moving to the NEXT participant.
+    const freshRegistration = !childId.trim();
     setChildId(nextId);
     setCrossoverSequence('PAPER_FIRST');
     if (nextNumber > PARTICIPANT_ID_LAST) {
@@ -945,14 +949,16 @@ export default function App() {
     setSmartOd('');
     setSmartOs('');
     setSmartTimeSec(0);
-    setParentalConsent(0);
     // Grade and station examiner IDs are session-level and stay pre-filled.
     // Age is re-derived from the preserved grade so the next child starts with
     // a safe default, not a stale age.
     setAgeYears(defaultAgeForGrade(gradeLevel));
-    setGender('');
-    setWearsGlasses(-1);
-    setWHOPreScreen(EMPTY_WHO_PRE_SCREEN);
+    if (!freshRegistration) {
+      setParentalConsent(0);
+      setGender('');
+      setWearsGlasses(-1);
+      setWHOPreScreen(EMPTY_WHO_PRE_SCREEN);
+    }
     setHirschbergMM(0.2);
     setMrd1MM(4.1);
     setHirschbergRecorded(false);

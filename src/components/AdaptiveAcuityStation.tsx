@@ -98,7 +98,7 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
   const [swipeArmed, setSwipeArmed] = useState<boolean>(false);
   const mode = chartMode;
   const timerStartRef = useRef<number>(0);
-  const touchStartRef = useRef<{x: number; y: number} | null>(null);
+  const pointerStartRef = useRef<{ id: number; x: number; y: number } | null>(null);
 
   useEffect(() => {
     if (!clinicalFullscreen) return;
@@ -434,19 +434,28 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
     navigator.vibrate?.(10);
   };
 
-  const handleStageTouchStart = (event: React.TouchEvent<HTMLDivElement>) => {
-    const touch = event.touches[0];
-    touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+  /**
+   * Pointer events (not touch-only) so the fullscreen stage responds to a
+   * mouse, a pen and a finger identically — a nurse on a laptop must be able
+   * to answer with a click, not only on a touchscreen.
+   */
+  const handleStagePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!event.isPrimary) return;
+    pointerStartRef.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
   };
 
-  const handleStageTouchEnd = (event: React.TouchEvent<HTMLDivElement>) => {
-    if (!touchStartRef.current) return;
-    const touch = event.changedTouches[0];
-    const dx = touch.clientX - touchStartRef.current.x;
-    const dy = touch.clientY - touchStartRef.current.y;
+  const handleStagePointerCancel = () => {
+    pointerStartRef.current = null;
+  };
+
+  const handleStagePointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+    const start = pointerStartRef.current;
+    if (!start || event.pointerId !== start.id) return;
+    pointerStartRef.current = null;
+    const dx = event.clientX - start.x;
+    const dy = event.clientY - start.y;
     const absX = Math.abs(dx);
     const absY = Math.abs(dy);
-    touchStartRef.current = null;
 
     // A tap (not a swipe) is a direct response: the examiner touches the side
     // of the stage where the E opens, or the horizontal quarter that matches
@@ -457,13 +466,13 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
       const rect = event.currentTarget.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
       if (mode === 'HOTV') {
-        const relativeX = (touch.clientX - rect.left) / rect.width;
+        const relativeX = (event.clientX - rect.left) / rect.width;
         const index = Math.min(HOTV_LETTERS.length - 1, Math.max(0, Math.floor(relativeX * HOTV_LETTERS.length)));
         handleLetterResponse(HOTV_LETTERS[index]);
         return;
       }
-      const offsetX = touch.clientX - (rect.left + rect.width / 2);
-      const offsetY = touch.clientY - (rect.top + rect.height / 2);
+      const offsetX = event.clientX - (rect.left + rect.width / 2);
+      const offsetY = event.clientY - (rect.top + rect.height / 2);
       if (Math.abs(offsetX) > Math.abs(offsetY)) {
         handleResponse(offsetX > 0 ? 0 : 180);
       } else {
@@ -602,8 +611,9 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
           <main className="acuity-main flex-1 grid place-items-center bg-white">
             <div
               className={`optotype-stage acuity-stage ${feedbackEffect ? 'is-' + feedbackEffect : ''}`}
-              onTouchStart={handleStageTouchStart}
-              onTouchEnd={handleStageTouchEnd}
+              onPointerDown={handleStagePointerDown}
+              onPointerUp={handleStagePointerUp}
+              onPointerCancel={handleStagePointerCancel}
             >
               {!clinicalFullscreen && (
               <div className="acuity-stage-hud">
@@ -629,7 +639,8 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
                   className="acuity-fullscreen-exit"
                   onClick={() => setClinicalFullscreen(false)}
                   aria-label="الخروج من ملء الشاشة السريري"
-                  onTouchEnd={(event) => event.stopPropagation()}
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onPointerUp={(event) => event.stopPropagation()}
                 >
                   <Minimize2 size={18} aria-hidden="true" />
                 </button>

@@ -79,6 +79,14 @@ const STABILITY_UNSTABLE_MOTION = 0.04;
 const STABILITY_UNSTABLE_STREAK = 6;
 const CAMERA_LOCK_GRACE_MS = 1200;
 const CAMERA_LOCK_SUPPRESS_MS = 3500;
+/**
+ * getUserMedia never rejects while a permission prompt sits unanswered, so
+ * without a deadline the capture card stays on «جارٍ تشغيل الكاميرا…» forever
+ * with the shutter disabled. 12 s covers slow first-grant cameras; the pending
+ * stream is stopped if the examiner grants permission after we gave up.
+ */
+const CAMERA_START_TIMEOUT_MS = 12000;
+const CAMERA_PREVIEW_TIMEOUT_MS = 6000;
 
 const waitFor = (milliseconds: number): Promise<void> => new Promise((resolve) => {
   window.setTimeout(resolve, milliseconds);
@@ -98,6 +106,22 @@ const captureVideoFrame = (video: HTMLVideoElement): HTMLCanvasElement | null =>
   context.drawImage(video, 0, 0, canvas.width, canvas.height);
   return canvas;
 };
+
+/** Races a promise against a deadline so a hung camera cannot block the UI. */
+const withTimeout = <T,>(promise: Promise<T>, milliseconds: number, message: string): Promise<T> =>
+  new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error(message)), milliseconds);
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        window.clearTimeout(timer);
+        reject(error instanceof Error ? error : new Error(message));
+      },
+    );
+  });
 
 const canvasToImage = (canvas: HTMLCanvasElement): Promise<HTMLImageElement> => new Promise((resolve, reject) => {
   const image = new Image();
@@ -160,6 +184,62 @@ const cropUploadedEyeBand = async (image: HTMLImageElement): Promise<HTMLImageEl
     return await canvasToImage(canvas);
   } catch {
     return null;
+  }
+};
+
+/**
+ * The stored diagnostic photo should frame the eyes the way the analysis saw
+ * them, not the full classroom scene. When both pupils were located on the
+ * sharpest burst frame, crop the same 2:1 band used for uploads; when
+ * detection failed, keep the full frame rather than guessing.
+ */
+const cropFrameEyeBand = (frame: HTMLCanvasElement): HTMLCanvasElement => {
+  try {
+    const analysis = analyzeOcularFrame(frame);
+    const od = analysis.landmarks.OD.pupil;
+    const os = analysis.landmarks.OS.pupil;
+    if (!od || !os) return frame;
+
+    const naturalOd = analysisToNatural(od, analysis.transform);
+    const naturalOs = analysisToNatural(os, analysis.transform);
+    const width = frame.width;
+    const height = frame.height;
+    if (width < 160 || height < 80) return frame;
+
+    const centerX = (naturalOd.x + naturalOs.x) / 2;
+    const centerY = (naturalOd.y + naturalOs.y) / 2;
+    const separation = Math.abs(naturalOs.x - naturalOd.x);
+    let cropWidth = Math.min(width, Math.max(separation * 2.8, width * 0.42));
+    let cropHeight = cropWidth / 2;
+    if (cropHeight > height) {
+      cropHeight = height;
+      cropWidth = cropHeight * 2;
+    }
+
+    const sourceX = Math.max(0, Math.min(width - cropWidth, centerX - cropWidth / 2));
+    const sourceY = Math.max(0, Math.min(height - cropHeight, centerY - cropHeight * 0.42));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(cropWidth);
+    canvas.height = Math.round(cropHeight);
+    const context = canvas.getContext('2d');
+    if (!context) return frame;
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(
+      frame,
+      sourceX,
+      sourceY,
+      cropWidth,
+      cropHeight,
+      0,
+      0,
+      canvas.width,
+      canvas.height,
+    );
+    return canvas;
+  } catch {
+    return frame;
   }
 };
 
@@ -968,15 +1048,31 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
     setCameraStarting(true);
     setCameraError('');
 
+    /** Set once the flow commits to this stream; a late-resolving prompt is stopped. */
+    let startSucceeded = false;
+    const pendingStream = navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: { ideal: facing },
+        width: { ideal: 1920 },
+        height: { ideal: 1080 },
+        frameRate: { ideal: 30 },
+      },
+    });
+    // If the examiner answers the permission prompt after our deadline fired,
+    // stop the orphaned tracks immediately so the camera light turns off.
+    void pendingStream.then(
+      (stream) => {
+        if (!startSucceeded) stream.getTracks().forEach((track) => track.stop());
+      },
+      () => {},
+    );
+
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { ideal: facing },
-          width: { ideal: 1920 },
-          height: { ideal: 1080 },
-          frameRate: { ideal: 30 },
-        },
-      });
+      const stream = await withTimeout(
+        pendingStream,
+        CAMERA_START_TIMEOUT_MS,
+        'تأخر تشغيل الكاميرا — تأكد من السماح بالوصول إلى الكاميرا من إعدادات المتصفح ثم أعد المحاولة، أو استخدم رفع الصورة.',
+      );
       const video = videoRef.current;
       if (!video) {
         stream.getTracks().forEach((track) => track.stop());
@@ -987,12 +1083,17 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
       }
       video.srcObject = stream;
       video.setAttribute('playsinline', 'true');
-      await video.play();
+      await withTimeout(
+        video.play().then(() => undefined),
+        CAMERA_PREVIEW_TIMEOUT_MS,
+        'تعذر تشغيل معاينة الكاميرا. أعد المحاولة أو استخدم رفع الصورة.',
+      );
       await configureCameraTrack(stream, facing);
+      startSucceeded = true;
       setCameraActive(true);
       setCameraFacingMode(facing);
       startStabilityMonitor();
-    } catch {
+    } catch (error) {
       stopStabilityMonitor();
       const video = videoRef.current;
       if (video?.srcObject) {
@@ -1004,7 +1105,9 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
       cameraCapabilitiesRef.current = null;
       cameraLockedRef.current = false;
       setCameraLockLabel('');
-      const message = 'تعذر فتح الكاميرا. تحقق من الصلاحيات أو استخدم رفع الصورة.';
+      const message = error instanceof Error && error.message
+        ? error.message
+        : 'تعذر فتح الكاميرا. تحقق من الصلاحيات أو استخدم رفع الصورة.';
       setCameraError(message);
       notify(message, 'error');
     } finally {
@@ -1083,7 +1186,9 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
       await waitFor(0);
       // The photo is always captured with a single tap: compress the sharpest
       // full-resolution frame straight away, before any quality advisory.
-      void emitCompressedPhoto(frames[sharpestIndex]);
+      // The stored record frames the eyes (2:1 band) when both were detected;
+      // the Step 3 preview keeps the full frame so HUD coordinates stay exact.
+      void emitCompressedPhoto(cropFrameEyeBand(frames[sharpestIndex]));
       commitAnalysisResult(merged, { burstCount: frames.length });
     } catch (error) {
       const message = error instanceof Error
