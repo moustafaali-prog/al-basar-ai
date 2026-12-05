@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -12,9 +12,15 @@ import {
 } from 'lucide-react';
 import { UNTESTABLE_ACUITY_LABEL } from '../utils/acuityMath';
 import { defaultAgeForGrade, readSessionContext, writeSessionContext } from '../utils/sessionContext';
-import { QRScannerModal, ScannedStudentData } from './QRScannerModal';
 import { WashoutTimer } from './WashoutTimer';
-import { WHOPreScreenDraft } from '../types';
+import type { ScannedStudentData } from './QRScannerModal';
+import type { WHOPreScreenDraft } from '../types';
+
+const QRScannerModal = lazy(() =>
+  import('./QRScannerModal').then(({ QRScannerModal }) => ({
+    default: QRScannerModal,
+  })),
+);
 
 interface RegistrationProps {
   childId: string;
@@ -792,7 +798,15 @@ export const RegistrationAndPaperStation: React.FC<RegistrationProps> = ({
         <WashoutTimer variant="light" />
       </div>
 
-      <QRScannerModal isOpen={isQRScannerOpen} onClose={closeQRScanner} onScanSuccess={handleQRScanSuccess} />
+      {isQRScannerOpen && (
+        <Suspense fallback={<div className="modal-loading" role="status"><div className="modal-loading__card">جارٍ تشغيل قارئ QR…</div></div>}>
+          <QRScannerModal
+            isOpen
+            onClose={closeQRScanner}
+            onScanSuccess={handleQRScanSuccess}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

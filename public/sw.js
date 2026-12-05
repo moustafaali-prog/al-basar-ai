@@ -5,7 +5,7 @@
  * cache-first, so school screening continues with no network at all.
  */
 const CACHE_PREFIX = 'albasar-app-shell-';
-const CACHE_NAME = `${CACHE_PREFIX}v24`;
+const CACHE_NAME = `${CACHE_PREFIX}v26`;
 
 const OPTIONAL_APP_SHELL_FILES = [
   './manifest.webmanifest',
@@ -29,7 +29,29 @@ self.addEventListener('install', (event) => {
 
     const optionalFiles = OPTIONAL_APP_SHELL_FILES.map((path) => new URL(path, self.location.href).href);
 
-    await Promise.all([...assets, ...optionalFiles].map(async (url) => {
+    // Lazy-loaded stations are not referenced by index.html, so read the Vite
+    // build manifest and cache every emitted chunk/CSS file as well. This keeps
+    // the complete four-step workflow available offline after the first visit.
+    const manifestAssets = new Set();
+    try {
+      const manifestResponse = await fetch(
+        new URL('./manifest.json', self.location.href).href,
+        { cache: 'reload' },
+      );
+      if (manifestResponse.ok) {
+        const manifest = await manifestResponse.json();
+        Object.values(manifest).forEach((entry) => {
+          const files = [entry.file, ...(entry.css || []), ...(entry.assets || [])];
+          files.forEach((file) => {
+            if (file) manifestAssets.add(new URL(file, self.location.href).href);
+          });
+        });
+      }
+    } catch {
+      // The runtime cache still covers any chunk the examiner has already used.
+    }
+
+    await Promise.all([...assets, ...optionalFiles, ...manifestAssets].map(async (url) => {
       try {
         const assetResponse = await fetch(url, { cache: 'reload' });
         if (assetResponse.ok) await cache.put(url, assetResponse);
@@ -66,7 +88,7 @@ self.addEventListener('fetch', (event) => {
         if (response.ok) (await caches.open(CACHE_NAME)).put('./', response.clone());
         return response;
       } catch {
-        return (await caches.match('./')) || Response.error();
+        return (await caches.match('./', { ignoreVary: true })) || Response.error();
       }
     })());
     return;
@@ -74,7 +96,9 @@ self.addEventListener('fetch', (event) => {
 
   if (/\.(?:js|css|svg|png|webmanifest)$/.test(new URL(request.url).pathname)) {
     event.respondWith((async () => {
-      const cached = await caches.match(request);
+      // `ignoreVary` keeps cached module scripts usable even when the browser
+      // adds different fetch headers for a reload.
+      const cached = await caches.match(request, { ignoreVary: true });
       if (cached) return cached;
       try {
         const response = await fetch(request);

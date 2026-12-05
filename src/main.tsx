@@ -2,10 +2,13 @@ import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 import { FeedbackProvider } from './components/FeedbackProvider';
+import { AppErrorBoundary } from './components/AppErrorBoundary';
 
 createRoot(document.getElementById('root')!).render(
   <FeedbackProvider>
-    <App />
+    <AppErrorBoundary area="التطبيق">
+      <App />
+    </AppErrorBoundary>
   </FeedbackProvider>,
 );
 

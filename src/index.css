@@ -1648,6 +1648,50 @@ input[type="range"].m3-range::-webkit-slider-thumb {
 .station-content ::-webkit-scrollbar { width: 9px; height: 9px; }
 .station-content ::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 9px; background: #cbd5e1; background-clip: padding-box; }
 
+/* ---------- Lazy-loaded areas & recoverable errors ---------- */
+.lazy-content-fallback {
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  min-height: 180px; padding: 24px;
+  border: 1px dashed var(--m3-border-strong);
+  border-radius: var(--m3-radius);
+  background: var(--m3-surface);
+  color: var(--m3-muted);
+  font-size: 13px; font-weight: 700;
+}
+.lazy-content-fallback__dot {
+  width: 10px; height: 10px; border-radius: 50%;
+  background: var(--m3-primary);
+  animation: lazy-pulse 900ms ease-in-out infinite alternate;
+}
+@keyframes lazy-pulse {
+  from { opacity: .25; transform: scale(.75); }
+  to { opacity: 1; transform: scale(1); }
+}
+.modal-loading {
+  position: fixed; inset: 0; z-index: 900;
+  display: grid; place-items: center;
+  padding: 24px;
+  background: rgba(15, 23, 42, .42);
+}
+.modal-loading__card {
+  padding: 22px 28px;
+  border-radius: var(--m3-radius);
+  background: var(--m3-surface);
+  box-shadow: 0 24px 60px -24px rgba(15, 23, 42, .5);
+  color: var(--m3-text); font-weight: 800; font-size: 14px;
+}
+.app-error-card {
+  display: grid; gap: 8px;
+  margin: 8px 0; padding: 18px;
+  border: 1px solid var(--m3-urgent-border);
+  border-radius: var(--m3-radius-md);
+  background: var(--m3-urgent-soft);
+  color: var(--m3-text);
+  font-size: 13px; line-height: 1.7;
+}
+.app-error-card strong { font-size: 15px; color: var(--m3-urgent); }
+.app-error-card__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+
 /* ---------- Responsive ---------- */
 @media (max-width: 1023px) {
   .icon-action__label { display: none; }
@@ -1660,7 +1704,14 @@ input[type="range"].m3-range::-webkit-slider-thumb {
 
 @media (max-width: 767px) {
   :root { font-size: 14px; }
-  body { padding-bottom: 92px; }
+  /* Fixed bottom tabs + fixed wizard bar both overlay the page. Reserve their
+     full height so the last field/button is never trapped underneath them. */
+  body {
+    padding-bottom: calc(
+      var(--albasar-tabs-h) + var(--albasar-mobile-actions-h) +
+      env(safe-area-inset-bottom, 0px) + 16px
+    );
+  }
   .topbar__inner { min-height: 64px; padding: 8px 12px; gap: 8px; }
   .brand__mark { width: 39px; height: 39px; border-radius: 13px; }
   .brand__title { font-size: 15px; }
@@ -1680,15 +1731,10 @@ input[type="range"].m3-range::-webkit-slider-thumb {
   .step-chip__title { font-size: 10px; white-space: normal; }
   .step-chip__meta { display: none; }
   .app-main { padding: 12px 10px 18px; }
-  .step-indicator { padding: 8px 6px; }
-  .step-dot { padding: 4px 5px; gap: 3px; }
-  .step-dot__num { width: 21px; height: 21px; font-size: 10px; }
-  .step-dot__label { font-size: 10px; }
-  .step-sep { font-size: 9px; }
-  .page-intro { align-items: flex-start; margin-bottom: 12px; }
-  .page-intro h1 { font-size: 20px; }
-  .page-intro p { font-size: 12px; }
-  .count-pill { display: none; }
+  /* The bottom tab bar already names the current step and the coach banner
+     carries the single actionable instruction — hide the duplicate chrome. */
+  .step-indicator { display: none; }
+  .page-intro { display: none; }
   .card-pad { padding: 14px; }
   .card-head { flex-direction: column; padding-bottom: 11px; margin-bottom: 13px; }
   .card-head__title { font-size: 16px; }

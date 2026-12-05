@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -66,21 +66,9 @@ import {
   saveEyePhoto,
 } from './utils/eyePhotoStore';
 
-import { CalibrationModule } from './components/CalibrationModule';
-import { RegistrationAndPaperStation } from './components/RegistrationAndPaperStation';
-import { AdaptiveAcuityStation } from './components/AdaptiveAcuityStation';
-import { OcularBiometryStation } from './components/OcularBiometryStation';
-import { CDSSAndEmpathySimulator } from './components/CDSSAndEmpathySimulator';
-import { MasterDatabaseAndStatistics } from './components/MasterDatabaseAndStatistics';
-import { NurseSUSScale } from './components/NurseSUSScale';
-import { MethodologyAndGoldStandardModal } from './components/MethodologyAndGoldStandardModal';
-import { InteractiveStudentTrainingModal } from './components/InteractiveStudentTrainingModal';
 import { useFeedback } from './components/FeedbackProvider';
 import { isSupabaseConfigured } from './utils/supabaseConfig';
-import { CloudAuthModal } from './components/CloudAuthModal';
-import { AdminDashboard } from './components/AdminDashboard';
-import { ExaminerRecordsPanel } from './components/ExaminerRecordsPanel';
-import { CloudSettingsPanel } from './components/CloudSettingsPanel';
+import { AppErrorBoundary } from './components/AppErrorBoundary';
 import type { CloudAuthUser } from './utils/supabaseAuth';
 import {
   clearExaminerProfile,
@@ -103,6 +91,86 @@ import { useHardwareBackButton } from './utils/useHardwareBackButton';
 type ClinicalStepId = 'protocol' | 'acuity' | 'biometry' | 'cdss';
 type ActiveTab = ClinicalStepId;
 type ChartMode = 'HOTV' | 'TUMBLING_E';
+
+/**
+ * Keep the first paint focused on the current station. Camera/vision,
+ * statistics, training and cloud-management code are fetched only when the
+ * examiner actually opens that part of the workflow.
+ */
+const RegistrationAndPaperStation = lazy(() =>
+  import('./components/RegistrationAndPaperStation').then(({ RegistrationAndPaperStation }) => ({
+    default: RegistrationAndPaperStation,
+  })),
+);
+const AdaptiveAcuityStation = lazy(() =>
+  import('./components/AdaptiveAcuityStation').then(({ AdaptiveAcuityStation }) => ({
+    default: AdaptiveAcuityStation,
+  })),
+);
+const OcularBiometryStation = lazy(() =>
+  import('./components/OcularBiometryStation').then(({ OcularBiometryStation }) => ({
+    default: OcularBiometryStation,
+  })),
+);
+const CDSSAndEmpathySimulator = lazy(() =>
+  import('./components/CDSSAndEmpathySimulator').then(({ CDSSAndEmpathySimulator }) => ({
+    default: CDSSAndEmpathySimulator,
+  })),
+);
+const CalibrationModule = lazy(() =>
+  import('./components/CalibrationModule').then(({ CalibrationModule }) => ({
+    default: CalibrationModule,
+  })),
+);
+const MasterDatabaseAndStatistics = lazy(() =>
+  import('./components/MasterDatabaseAndStatistics').then(({ MasterDatabaseAndStatistics }) => ({
+    default: MasterDatabaseAndStatistics,
+  })),
+);
+const NurseSUSScale = lazy(() =>
+  import('./components/NurseSUSScale').then(({ NurseSUSScale }) => ({
+    default: NurseSUSScale,
+  })),
+);
+const MethodologyAndGoldStandardModal = lazy(() =>
+  import('./components/MethodologyAndGoldStandardModal').then(({ MethodologyAndGoldStandardModal }) => ({
+    default: MethodologyAndGoldStandardModal,
+  })),
+);
+const InteractiveStudentTrainingModal = lazy(() =>
+  import('./components/InteractiveStudentTrainingModal').then(({ InteractiveStudentTrainingModal }) => ({
+    default: InteractiveStudentTrainingModal,
+  })),
+);
+const CloudAuthModal = lazy(() =>
+  import('./components/CloudAuthModal').then(({ CloudAuthModal }) => ({
+    default: CloudAuthModal,
+  })),
+);
+const AdminDashboard = lazy(() =>
+  import('./components/AdminDashboard').then(({ AdminDashboard }) => ({
+    default: AdminDashboard,
+  })),
+);
+const ExaminerRecordsPanel = lazy(() =>
+  import('./components/ExaminerRecordsPanel').then(({ ExaminerRecordsPanel }) => ({
+    default: ExaminerRecordsPanel,
+  })),
+);
+const CloudSettingsPanel = lazy(() =>
+  import('./components/CloudSettingsPanel').then(({ CloudSettingsPanel }) => ({
+    default: CloudSettingsPanel,
+  })),
+);
+
+const LazyContentFallback: React.FC<{ label?: string }> = ({
+  label = 'جارٍ تجهيز المحتوى…',
+}) => (
+  <div className="lazy-content-fallback" role="status" aria-live="polite">
+    <span className="lazy-content-fallback__dot" aria-hidden="true" />
+    <span>{label}</span>
+  </div>
+);
 
 const CLINICAL_STEPS = [
   {
@@ -157,6 +225,22 @@ const EMPTY_WHO_PRE_SCREEN: WHOPreScreenDraft = {
 
 /** Loaded once per page load so a school morning keeps its school/nurse context. */
 const INITIAL_SESSION_CONTEXT = readSessionContext();
+
+/** Supabase `storageKey` used by `supabaseClient.ts`. */
+const CLOUD_AUTH_STORAGE_KEY = 'albasar_cloud_auth_v1';
+
+/**
+ * A local-only examiner should never download the Supabase SDK (≈216 KB) just
+ * to discover there is no cloud session. The SDK is imported on the first
+ * sign-in attempt instead.
+ */
+const hasStoredCloudSession = (): boolean => {
+  try {
+    return Boolean(window.localStorage.getItem(CLOUD_AUTH_STORAGE_KEY));
+  } catch {
+    return false;
+  }
+};
 
 export default function App() {
   const { notify, confirmAction } = useFeedback();
@@ -312,6 +396,26 @@ export default function App() {
   const pendingSyncCount = records.filter((record) => record._syncStatus !== 'synced').length;
 
   /**
+   * One shared Supabase auth listener. It is created only when this device
+   * actually has (or just created) a cloud session, never for local-only use.
+   */
+  const cloudAuthUnsubscribeRef = useRef<(() => void) | null>(null);
+  const cloudAuthSubscribingRef = useRef(false);
+
+  const ensureCloudAuthSubscription = useCallback(async () => {
+    if (cloudAuthUnsubscribeRef.current || cloudAuthSubscribingRef.current) return;
+    cloudAuthSubscribingRef.current = true;
+    try {
+      const { subscribeToCloudAuth } = await import('./utils/supabaseAuth');
+      cloudAuthUnsubscribeRef.current = await subscribeToCloudAuth((user) => setCloudUser(user));
+    } catch {
+      // Offline-first: the local workflow does not depend on a live listener.
+    } finally {
+      cloudAuthSubscribingRef.current = false;
+    }
+  }, []);
+
+  /**
    * Server-trusted role.
    *
    * The role is **never** decided by the client: it is read from the Supabase
@@ -416,22 +520,28 @@ export default function App() {
       setCloudAuthReady(true);
       return;
     }
+
+    const profile = loadExaminerProfile();
+    const mayHaveCloudSession =
+      hasStoredCloudSession() || Boolean(profile?.rememberMe && profile.userId);
+    if (!mayHaveCloudSession) {
+      // Local-only device: defer the whole Supabase SDK until a sign-in attempt.
+      setCloudAuthReady(true);
+      return;
+    }
+
     let cancelled = false;
-    let unsubscribe: (() => void) | undefined;
     const timer = window.setTimeout(async () => {
       try {
-        const { loadCloudAuthUser, refreshCloudSession, subscribeToCloudAuth } = await import('./utils/supabaseAuth');
+        const { loadCloudAuthUser, refreshCloudSession } = await import('./utils/supabaseAuth');
         const user = await loadCloudAuthUser();
         if (cancelled) return;
         setCloudUser(user);
-        unsubscribe = await subscribeToCloudAuth((u) => {
-          if (!cancelled) setCloudUser(u);
-        });
+        await ensureCloudAuthSubscription();
 
         // "Keep me signed in" restore: silently refresh the Supabase JWT in the
         // background so the restored session is never stale. A failure is
         // non-fatal — the local session keeps working offline.
-        const profile = loadExaminerProfile();
         if (user && profile?.rememberMe && !isSessionLocked()) {
           try {
             const refreshed = await refreshCloudSession();
@@ -449,9 +559,10 @@ export default function App() {
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
-      unsubscribe?.();
+      cloudAuthUnsubscribeRef.current?.();
+      cloudAuthUnsubscribeRef.current = null;
     };
-  }, []);
+  }, [ensureCloudAuthSubscription]);
 
   // Detect password recovery flow from Supabase redirect
   useEffect(() => {
@@ -836,6 +947,9 @@ export default function App() {
     if (withRole.fullName) {
       setExaminerId((current) => (current.trim() ? current : withRole.fullName));
     }
+    // A device that skipped the startup Supabase bootstrap starts listening
+    // now, so token refreshes and sign-outs stay in sync with the UI.
+    void ensureCloudAuthSubscription();
     notify('تم تسجيل الدخول إلى سحابة المشرف.', 'success');
 
     // An admin session immediately loads the full dataset so the live
@@ -1768,9 +1882,11 @@ export default function App() {
               <span className="coach-banner__badge">خطوة {activeClinicalStep?.num ?? 1} / 4</span>
             </div>
 
-            <div className="station-content">
-              {activeTab === 'protocol' && (
-                <RegistrationAndPaperStation
+             <div className="station-content">
+               <AppErrorBoundary area="المحطة">
+                 <Suspense fallback={<LazyContentFallback label="جارٍ تجهيز المحطة…" />}>
+                   {activeTab === 'protocol' && (
+                     <RegistrationAndPaperStation
                   childId={childId}
                   setChildId={handleChildIdChange}
                   childName={childName}
@@ -1824,11 +1940,11 @@ export default function App() {
                   onGenerateNextId={() => generateNextId()}
                   onQRScannerOpenChange={setQrScannerOpen}
                   qrScannerCloseSignal={qrScannerCloseSignal}
-                />
-              )}
+                     />
+                   )}
 
-              {activeTab === 'acuity' && (
-                <AdaptiveAcuityStation
+                   {activeTab === 'acuity' && (
+                     <AdaptiveAcuityStation
                   calibration={calibration}
                   smartOd={smartOd}
                   setSmartOd={setSmartOd}
@@ -1853,11 +1969,11 @@ export default function App() {
                   onProceedToBiometry={() => navigateToTab('biometry')}
                   chartMode={chartMode}
                   onChartModeChange={setChartMode}
-                />
-              )}
+                     />
+                   )}
 
-              {activeTab === 'biometry' && (
-                <OcularBiometryStation
+                   {activeTab === 'biometry' && (
+                     <OcularBiometryStation
                   hirschbergMM={hirschbergMM}
                   setHirschbergMM={(value) => {
                     setHirschbergMM(value);
@@ -1886,11 +2002,11 @@ export default function App() {
                   setExternalEyeScreened={setExternalEyeScreened}
                   onEyePhotoCaptured={(photo) => setEyePhoto(photo)}
                   onProceedToCDSS={() => navigateToTab('cdss')}
-                />
-              )}
+                     />
+                   )}
 
-              {activeTab === 'cdss' && (
-                <CDSSAndEmpathySimulator
+                   {activeTab === 'cdss' && (
+                     <CDSSAndEmpathySimulator
                   childId={childId}
                   examinerId={examinerId}
                   parentalConsent={parentalConsent}
@@ -1922,9 +2038,11 @@ export default function App() {
                     setAdminPanel(isAdminSession ? 'dashboard' : 'records');
                     setAdminOpen(true);
                   }}
-                />
-              )}
-            </div>
+                     />
+                   )}
+                 </Suspense>
+               </AppErrorBoundary>
+             </div>
 
             <div className="wizard-actions">
               <span className="wizard-actions__hint">
@@ -2078,66 +2196,74 @@ export default function App() {
                 </nav>
                 <div className="admin-drawer__content">
                   {adminPanel === 'dashboard' && (
-                    <AdminDashboard
-                      records={records}
-                      isLoading={isSyncing}
-                      onRefresh={pullLatestFromCloud}
-                    />
+                    <AppErrorBoundary area="لوحة البيانات">
+                      <Suspense fallback={<LazyContentFallback label="جارٍ تجهيز لوحة البيانات…" />}>
+                        <AdminDashboard
+                          records={records}
+                          isLoading={isSyncing}
+                          onRefresh={pullLatestFromCloud}
+                        />
+                      </Suspense>
+                    </AppErrorBoundary>
                   )}
                   {adminPanel === 'tools' && (
-                    <div className="space-y-4">
-                      <CalibrationModule calibration={calibration} onUpdateCalibration={handleUpdateCalibration} />
-                      <div className="m3-card" style={{ padding: '18px' }}>
-                        <h3 style={{ margin: '0 0 6px', fontSize: '16px', fontWeight: 800 }}>🎓 تدريب الطلبة الميداني</h3>
-                        <p style={{ margin: '0 0 14px', color: 'var(--m3-muted)', fontSize: '12.5px', lineHeight: 1.8 }}>
-                          مركز تدريب تفاعلي: 8 وحدات مصوّرة، و7 حالات ميدانية، و12 تمرين قرار
-                          يعمل بمحرك التطبيق نفسه، مع قراءة صوتية اختيارية.
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => setIsTrainingOpen(true)}
-                          className="m3-btn m3-btn--primary"
-                        >
-                          فتح دليل التدريب التفاعلي
-                        </button>
-                      </div>
-                      <div className="m3-card" style={{ padding: '18px' }}>
-                        <h3 style={{ margin: '0 0 6px', fontSize: '16px', fontWeight: 800 }}>📘 المنهجية والمعيار الذهبي</h3>
-                        <p style={{ margin: '0 0 14px', color: 'var(--m3-muted)', fontSize: '12.5px', lineHeight: 1.8 }}>
-                          مرجع البروتوكول، معايير التصنيف، وضوابط التوثيق لمتابعة الزيارة الثانية.
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => setIsMethodologyOpen(true)}
-                          className="m3-btn m3-btn--primary"
-                        >
-                          فتح دليل المنهجية
-                        </button>
-                      </div>
-                      <CloudSettingsPanel
-                        isOnline={isOnline}
-                        isSyncing={isSyncing}
-                        cloudUser={cloudUser}
-                        onOpenLogin={openCloudLogin}
-                        onSync={() => void syncLocalRecordsToCloud()}
-                        onPullLatest={() => void pullLatestFromCloud()}
-                      />
-                      <NurseSUSScale />
-                      <details className="m3-card" style={{ padding: '18px' }}>
-                        <summary style={{ cursor: 'pointer', fontWeight: 800, fontSize: '15px' }}>
-                          📈 الإحصاء والتحقق (كابا · 2×2 · توثيق المرجع)
-                        </summary>
-                        <div style={{ marginTop: '14px' }}>
-                          <MasterDatabaseAndStatistics
-                            records={records}
-                            onUpdateRecord={handleUpdateRecord}
-                            onImportRecords={handleImportRecords}
-                            onClearRecords={handleClearRecords}
-                            onPullLatest={pullLatestFromCloud}
+                    <AppErrorBoundary area="أدوات النظام">
+                      <Suspense fallback={<LazyContentFallback label="جارٍ تجهيز أدوات النظام…" />}>
+                        <div className="space-y-4">
+                          <CalibrationModule calibration={calibration} onUpdateCalibration={handleUpdateCalibration} />
+                          <div className="m3-card" style={{ padding: '18px' }}>
+                            <h3 style={{ margin: '0 0 6px', fontSize: '16px', fontWeight: 800 }}>🎓 تدريب الطلبة الميداني</h3>
+                            <p style={{ margin: '0 0 14px', color: 'var(--m3-muted)', fontSize: '12.5px', lineHeight: 1.8 }}>
+                              مركز تدريب تفاعلي: 8 وحدات مصوّرة، و7 حالات ميدانية، و12 تمرين قرار
+                              يعمل بمحرك التطبيق نفسه، مع قراءة صوتية اختيارية.
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => setIsTrainingOpen(true)}
+                              className="m3-btn m3-btn--primary"
+                            >
+                              فتح دليل التدريب التفاعلي
+                            </button>
+                          </div>
+                          <div className="m3-card" style={{ padding: '18px' }}>
+                            <h3 style={{ margin: '0 0 6px', fontSize: '16px', fontWeight: 800 }}>📘 المنهجية والمعيار الذهبي</h3>
+                            <p style={{ margin: '0 0 14px', color: 'var(--m3-muted)', fontSize: '12.5px', lineHeight: 1.8 }}>
+                              مرجع البروتوكول، معايير التصنيف، وضوابط التوثيق لمتابعة الزيارة الثانية.
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => setIsMethodologyOpen(true)}
+                              className="m3-btn m3-btn--primary"
+                            >
+                              فتح دليل المنهجية
+                            </button>
+                          </div>
+                          <CloudSettingsPanel
+                            isOnline={isOnline}
+                            isSyncing={isSyncing}
+                            cloudUser={cloudUser}
+                            onOpenLogin={openCloudLogin}
+                            onSync={() => void syncLocalRecordsToCloud()}
+                            onPullLatest={() => void pullLatestFromCloud()}
                           />
+                          <NurseSUSScale />
+                          <details className="m3-card" style={{ padding: '18px' }}>
+                            <summary style={{ cursor: 'pointer', fontWeight: 800, fontSize: '15px' }}>
+                              📈 الإحصاء والتحقق (كابا · 2×2 · توثيق المرجع)
+                            </summary>
+                            <div style={{ marginTop: '14px' }}>
+                              <MasterDatabaseAndStatistics
+                                records={records}
+                                onUpdateRecord={handleUpdateRecord}
+                                onImportRecords={handleImportRecords}
+                                onClearRecords={handleClearRecords}
+                                onPullLatest={pullLatestFromCloud}
+                              />
+                            </div>
+                          </details>
                         </div>
-                      </details>
-                    </div>
+                      </Suspense>
+                    </AppErrorBoundary>
                   )}
                 </div>
               </>
@@ -2169,16 +2295,20 @@ export default function App() {
                   </button>
                 </nav>
                 <div className="admin-drawer__content">
-                  {adminPanel === 'calib' && (
-                    <CalibrationModule calibration={calibration} onUpdateCalibration={handleUpdateCalibration} />
-                  )}
-                  {adminPanel === 'records' && (
-                    <ExaminerRecordsPanel
-                      records={records}
-                      ownerId={cloudUser?.id ?? null}
-                      deviceId={examinerProfile?.deviceId ?? null}
-                    />
-                  )}
+                  <AppErrorBoundary area="أدوات الفاحص">
+                    <Suspense fallback={<LazyContentFallback label="جارٍ تجهيز أدوات الفاحص…" />}>
+                      {adminPanel === 'calib' && (
+                        <CalibrationModule calibration={calibration} onUpdateCalibration={handleUpdateCalibration} />
+                      )}
+                      {adminPanel === 'records' && (
+                        <ExaminerRecordsPanel
+                          records={records}
+                          ownerId={cloudUser?.id ?? null}
+                          deviceId={examinerProfile?.deviceId ?? null}
+                        />
+                      )}
+                    </Suspense>
+                  </AppErrorBoundary>
                 </div>
               </>
             )}
@@ -2186,26 +2316,43 @@ export default function App() {
         </div>
       )}
 
-      {/* Methodology & Gold Standard Documentation Modal */}
-      <MethodologyAndGoldStandardModal
-        isOpen={isMethodologyOpen}
-        onClose={() => setIsMethodologyOpen(false)}
-      />
+      {/* Secondary modals are mounted only when opened so their code is not part
+          of the first interaction or the initial network waterfall. */}
+      {isMethodologyOpen && (
+        <AppErrorBoundary area="دليل المنهجية">
+          <Suspense fallback={<LazyContentFallback label="جارٍ تجهيز دليل المنهجية…" />}>
+            <MethodologyAndGoldStandardModal
+              isOpen
+              onClose={() => setIsMethodologyOpen(false)}
+            />
+          </Suspense>
+        </AppErrorBoundary>
+      )}
 
-      {/* Interactive Student Field Training & WHO 2025 Scenario Simulator */}
-      <InteractiveStudentTrainingModal
-        isOpen={isTrainingOpen}
-        onClose={() => setIsTrainingOpen(false)}
-      />
+      {isTrainingOpen && (
+        <AppErrorBoundary area="دليل التدريب">
+          <Suspense fallback={<LazyContentFallback label="جارٍ تجهيز دليل التدريب…" />}>
+            <InteractiveStudentTrainingModal
+              isOpen
+              onClose={() => setIsTrainingOpen(false)}
+            />
+          </Suspense>
+        </AppErrorBoundary>
+      )}
 
-      {/* Startup authentication gate / examiner account modal */}
-      <CloudAuthModal
-        isOpen={cloudLoginOpen}
-        isOnline={isOnline}
-        isGate={authGateMode}
-        onClose={handleCloseCloudLogin}
-        onSignedIn={handleCloudSignedIn}
-      />
+      {cloudLoginOpen && (
+        <AppErrorBoundary area="نافذة الدخول">
+          <Suspense fallback={<LazyContentFallback label="جارٍ تجهيز نافذة الدخول…" />}>
+            <CloudAuthModal
+              isOpen
+              isOnline={isOnline}
+              isGate={authGateMode}
+              onClose={handleCloseCloudLogin}
+              onSignedIn={handleCloudSignedIn}
+            />
+          </Suspense>
+        </AppErrorBoundary>
+      )}
 
       {passwordResetMode && (
         <div className="feedback-dialog-backdrop" style={{zIndex: 10000}}>

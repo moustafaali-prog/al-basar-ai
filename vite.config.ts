@@ -10,9 +10,27 @@ export default defineConfig(() => {
     base: process.env.VITE_BASE || './',
     plugins: [react(), tailwindcss()],
     build: {
-      // The offline app shell is intentionally shipped as one cached chunk.
-      // Keep the accepted budget explicit so CI stays warning-free.
-      chunkSizeWarningLimit: 700,
+      // Stations, camera tooling and admin panels are lazy-loaded, so each
+      // individual chunk should stay small enough for a classroom handset.
+      chunkSizeWarningLimit: 500,
+      // The service worker reads this manifest to precache every lazy station
+      // chunk, so a device that was online once can run the full 4-step flow
+      // offline without ever having opened a later step.
+      manifest: 'manifest.json',
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('@supabase')) return 'supabase';
+            if (id.includes('jsqr')) return 'qr-vendor';
+            if (id.includes('lucide-react')) return 'icons';
+            if (/[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) {
+              return 'react-vendor';
+            }
+            return undefined;
+          },
+        },
+      },
     },
     resolve: {
       alias: {
