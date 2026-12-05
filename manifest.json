@@ -1,0 +1,287 @@
+{
+  "_WashoutTimer-CiiCwEhL.js": {
+    "file": "assets/WashoutTimer-CiiCwEhL.js",
+    "name": "WashoutTimer",
+    "imports": [
+      "_rolldown-runtime-WkwZ5CU-.js",
+      "_icons-DVlPW3pc.js",
+      "index.html",
+      "_react-vendor-Cglwz5V0.js"
+    ]
+  },
+  "_icons-DVlPW3pc.js": {
+    "file": "assets/icons-DVlPW3pc.js",
+    "name": "icons",
+    "imports": [
+      "_rolldown-runtime-WkwZ5CU-.js"
+    ]
+  },
+  "_qr-vendor-qs6BifLe.js": {
+    "file": "assets/qr-vendor-qs6BifLe.js",
+    "name": "qr-vendor",
+    "imports": [
+      "_rolldown-runtime-WkwZ5CU-.js"
+    ]
+  },
+  "_react-vendor-Cglwz5V0.js": {
+    "file": "assets/react-vendor-Cglwz5V0.js",
+    "name": "react-vendor",
+    "imports": [
+      "_rolldown-runtime-WkwZ5CU-.js",
+      "_icons-DVlPW3pc.js"
+    ]
+  },
+  "_rolldown-runtime-WkwZ5CU-.js": {
+    "file": "assets/rolldown-runtime-WkwZ5CU-.js",
+    "name": "rolldown-runtime"
+  },
+  "_supabase-DxFOITRO.js": {
+    "file": "assets/supabase-DxFOITRO.js",
+    "name": "supabase"
+  },
+  "index.html": {
+    "file": "assets/index-ux7ogi8j.js",
+    "name": "index",
+    "src": "index.html",
+    "isEntry": true,
+    "imports": [
+      "_rolldown-runtime-WkwZ5CU-.js",
+      "_react-vendor-Cglwz5V0.js",
+      "_icons-DVlPW3pc.js"
+    ],
+    "dynamicImports": [
+      "src/components/RegistrationAndPaperStation.tsx",
+      "src/components/AdaptiveAcuityStation.tsx",
+      "src/components/OcularBiometryStation.tsx",
+      "src/components/CDSSAndEmpathySimulator.tsx",
+      "src/components/CalibrationModule.tsx",
+      "src/components/MasterDatabaseAndStatistics.tsx",
+      "src/components/NurseSUSScale.tsx",
+      "src/components/MethodologyAndGoldStandardModal.tsx",
+      "src/components/InteractiveStudentTrainingModal.tsx",
+      "src/components/CloudAuthModal.tsx",
+      "src/components/AdminDashboard.tsx",
+      "src/components/ExaminerRecordsPanel.tsx",
+      "src/components/CloudSettingsPanel.tsx",
+      "src/utils/supabaseAuth.ts",
+      "src/utils/supabaseClient.ts",
+      "src/utils/imageCompress.ts"
+    ],
+    "css": [
+      "assets/index-CfMJHxAS.css"
+    ]
+  },
+  "src/components/AdaptiveAcuityStation.tsx": {
+    "file": "assets/AdaptiveAcuityStation-Bf8KVqY-.js",
+    "name": "AdaptiveAcuityStation",
+    "src": "src/components/AdaptiveAcuityStation.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_rolldown-runtime-WkwZ5CU-.js",
+      "_icons-DVlPW3pc.js",
+      "index.html",
+      "_WashoutTimer-CiiCwEhL.js",
+      "_react-vendor-Cglwz5V0.js"
+    ]
+  },
+  "src/components/AdminDashboard.tsx": {
+    "file": "assets/AdminDashboard-CgP8s4RW.js",
+    "name": "AdminDashboard",
+    "src": "src/components/AdminDashboard.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_rolldown-runtime-WkwZ5CU-.js",
+      "_icons-DVlPW3pc.js",
+      "src/components/QRScannerModal.tsx",
+      "src/utils/supabaseClient.ts",
+      "index.html",
+      "_react-vendor-Cglwz5V0.js"
+    ]
+  },
+  "src/components/CDSSAndEmpathySimulator.tsx": {
+    "file": "assets/CDSSAndEmpathySimulator-FQG7YlWx.js",
+    "name": "CDSSAndEmpathySimulator",
+    "src": "src/components/CDSSAndEmpathySimulator.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_rolldown-runtime-WkwZ5CU-.js",
+      "_icons-DVlPW3pc.js",
+      "index.html",
+      "_react-vendor-Cglwz5V0.js"
+    ]
+  },
+  "src/components/CalibrationModule.tsx": {
+    "file": "assets/CalibrationModule-BvQtCgdz.js",
+    "name": "CalibrationModule",
+    "src": "src/components/CalibrationModule.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_rolldown-runtime-WkwZ5CU-.js",
+      "_icons-DVlPW3pc.js",
+      "index.html",
+      "_react-vendor-Cglwz5V0.js"
+    ]
+  },
+  "src/components/CloudAuthModal.tsx": {
+    "file": "assets/CloudAuthModal-CQL90eF6.js",
+    "name": "CloudAuthModal",
+    "src": "src/components/CloudAuthModal.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_rolldown-runtime-WkwZ5CU-.js",
+      "_icons-DVlPW3pc.js",
+      "index.html",
+      "_react-vendor-Cglwz5V0.js"
+    ],
+    "dynamicImports": [
+      "src/utils/supabaseAuth.ts",
+      "src/utils/supabaseClient.ts"
+    ]
+  },
+  "src/components/CloudSettingsPanel.tsx": {
+    "file": "assets/CloudSettingsPanel-C444x9nh.js",
+    "name": "CloudSettingsPanel",
+    "src": "src/components/CloudSettingsPanel.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_rolldown-runtime-WkwZ5CU-.js",
+      "_icons-DVlPW3pc.js",
+      "index.html",
+      "_react-vendor-Cglwz5V0.js"
+    ],
+    "dynamicImports": [
+      "src/utils/supabaseClient.ts"
+    ]
+  },
+  "src/components/ExaminerRecordsPanel.tsx": {
+    "file": "assets/ExaminerRecordsPanel-B92YwKsW.js",
+    "name": "ExaminerRecordsPanel",
+    "src": "src/components/ExaminerRecordsPanel.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_rolldown-runtime-WkwZ5CU-.js",
+      "_icons-DVlPW3pc.js",
+      "index.html",
+      "_react-vendor-Cglwz5V0.js"
+    ]
+  },
+  "src/components/InteractiveStudentTrainingModal.tsx": {
+    "file": "assets/InteractiveStudentTrainingModal-Vwsr3xuM.js",
+    "name": "InteractiveStudentTrainingModal",
+    "src": "src/components/InteractiveStudentTrainingModal.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_rolldown-runtime-WkwZ5CU-.js",
+      "_icons-DVlPW3pc.js",
+      "index.html",
+      "_react-vendor-Cglwz5V0.js"
+    ]
+  },
+  "src/components/MasterDatabaseAndStatistics.tsx": {
+    "file": "assets/MasterDatabaseAndStatistics-BJqxzIk4.js",
+    "name": "MasterDatabaseAndStatistics",
+    "src": "src/components/MasterDatabaseAndStatistics.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_rolldown-runtime-WkwZ5CU-.js",
+      "_icons-DVlPW3pc.js",
+      "index.html",
+      "_react-vendor-Cglwz5V0.js"
+    ]
+  },
+  "src/components/MethodologyAndGoldStandardModal.tsx": {
+    "file": "assets/MethodologyAndGoldStandardModal-BBJf_aTq.js",
+    "name": "MethodologyAndGoldStandardModal",
+    "src": "src/components/MethodologyAndGoldStandardModal.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_rolldown-runtime-WkwZ5CU-.js",
+      "_icons-DVlPW3pc.js",
+      "_react-vendor-Cglwz5V0.js"
+    ]
+  },
+  "src/components/NurseSUSScale.tsx": {
+    "file": "assets/NurseSUSScale-0GS4L0JE.js",
+    "name": "NurseSUSScale",
+    "src": "src/components/NurseSUSScale.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_rolldown-runtime-WkwZ5CU-.js",
+      "_icons-DVlPW3pc.js",
+      "index.html",
+      "_react-vendor-Cglwz5V0.js"
+    ]
+  },
+  "src/components/OcularBiometryStation.tsx": {
+    "file": "assets/OcularBiometryStation-DJfRq5a-.js",
+    "name": "OcularBiometryStation",
+    "src": "src/components/OcularBiometryStation.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_rolldown-runtime-WkwZ5CU-.js",
+      "_icons-DVlPW3pc.js",
+      "index.html",
+      "_react-vendor-Cglwz5V0.js"
+    ],
+    "dynamicImports": [
+      "src/utils/imageCompress.ts"
+    ]
+  },
+  "src/components/QRScannerModal.tsx": {
+    "file": "assets/QRScannerModal-ltf9xLrX.js",
+    "name": "QRScannerModal",
+    "src": "src/components/QRScannerModal.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_rolldown-runtime-WkwZ5CU-.js",
+      "_icons-DVlPW3pc.js",
+      "_qr-vendor-qs6BifLe.js",
+      "index.html",
+      "_react-vendor-Cglwz5V0.js"
+    ]
+  },
+  "src/components/RegistrationAndPaperStation.tsx": {
+    "file": "assets/RegistrationAndPaperStation-khWuPI_m.js",
+    "name": "RegistrationAndPaperStation",
+    "src": "src/components/RegistrationAndPaperStation.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_rolldown-runtime-WkwZ5CU-.js",
+      "_icons-DVlPW3pc.js",
+      "index.html",
+      "_WashoutTimer-CiiCwEhL.js",
+      "_react-vendor-Cglwz5V0.js"
+    ],
+    "dynamicImports": [
+      "src/components/QRScannerModal.tsx"
+    ]
+  },
+  "src/utils/imageCompress.ts": {
+    "file": "assets/imageCompress-ULwZE4WP.js",
+    "name": "imageCompress",
+    "src": "src/utils/imageCompress.ts",
+    "isDynamicEntry": true
+  },
+  "src/utils/supabaseAuth.ts": {
+    "file": "assets/supabaseAuth-IFWOzP1Z.js",
+    "name": "supabaseAuth",
+    "src": "src/utils/supabaseAuth.ts",
+    "isDynamicEntry": true,
+    "imports": [
+      "index.html"
+    ],
+    "dynamicImports": [
+      "src/utils/supabaseClient.ts"
+    ]
+  },
+  "src/utils/supabaseClient.ts": {
+    "file": "assets/supabaseClient-NBoOPAWr.js",
+    "name": "supabaseClient",
+    "src": "src/utils/supabaseClient.ts",
+    "isDynamicEntry": true,
+    "imports": [
+      "_supabase-DxFOITRO.js",
+      "index.html"
+    ]
+  }
+}

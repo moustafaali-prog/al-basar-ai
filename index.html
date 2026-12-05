@@ -19,12 +19,28 @@
     <meta name="application-name" content="البصر" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@500;600;700;800&family=JetBrains+Mono:wght@600;700&display=swap" rel="stylesheet" />
+    <!-- Load the optional web font without blocking first paint; the local
+         system Arabic font stack renders instantly and is swapped when ready. -->
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Cairo:wght@500;600;700;800&family=JetBrains+Mono:wght@600;700&display=swap"
+      media="print"
+      onload="this.media='all'"
+    />
+    <noscript>
+      <link
+        rel="stylesheet"
+        href="https://fonts.googleapis.com/css2?family=Cairo:wght@500;600;700;800&family=JetBrains+Mono:wght@600;700&display=swap"
+      />
+    </noscript>
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="icon" type="image/svg+xml" href="./pwa-icon.svg" />
     <link rel="apple-touch-icon" sizes="180x180" href="./icon-180.png" />
-    <script type="module" crossorigin src="./assets/index-BSoIZcqI.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-Dgloq91Q.css">
+    <script type="module" crossorigin src="./assets/index-ux7ogi8j.js"></script>
+    <link rel="modulepreload" crossorigin href="./assets/rolldown-runtime-WkwZ5CU-.js">
+    <link rel="modulepreload" crossorigin href="./assets/icons-DVlPW3pc.js">
+    <link rel="modulepreload" crossorigin href="./assets/react-vendor-Cglwz5V0.js">
+    <link rel="stylesheet" crossorigin href="./assets/index-CfMJHxAS.css">
   </head>
   <body>
     <div id="root"></div>
