@@ -30,6 +30,13 @@ export class AppErrorBoundary extends Component<
 
   private retry = () => {
     this.setState({ error: null });
+    // A rejected dynamic import can stay cached in the module map, so simply
+    // clearing the error state may re-render the same failed promise. If the
+    // error comes back, reload once to fetch a fresh chunk; the local records
+    // and the active draft survive a reload.
+    window.setTimeout(() => {
+      if (this.state.error) window.location.reload();
+    }, 300);
   };
 
   private reload = () => {
