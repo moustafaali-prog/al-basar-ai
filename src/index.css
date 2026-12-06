@@ -1216,6 +1216,35 @@ input[type="range"].m3-range::-webkit-slider-thumb {
 }
 .acuity-start-card__swap:active { transform: scale(0.97); }
 .acuity-start-card__swap:hover { background: var(--m3-primary-soft); }
+.acuity-eye-step {
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 4px 12px; border-radius: 999px;
+  background: var(--m3-primary-soft); color: var(--m3-primary);
+  font-size: 11px; font-weight: 900; letter-spacing: 0.01em;
+}
+.acuity-switch-result {
+  margin: 0; padding: 8px 14px; border-radius: 12px;
+  border: 1px solid #bbf7d0; background: #f0fdf4; color: #166534;
+  font-size: 13px; font-weight: 700;
+}
+.acuity-switch-result strong {
+  font-family: var(--m3-mono, ui-monospace, monospace);
+  font-size: 15px; font-weight: 900;
+}
+.acuity-eye-badge {
+  position: absolute; z-index: 4; top: 12px; right: 12px;
+  display: inline-flex; align-items: center; gap: 7px;
+  max-width: calc(100% - 72px);
+  padding: 7px 13px; border-radius: 999px;
+  background: rgba(15, 23, 42, 0.84); color: #f8fafc;
+  font-size: 11.5px; font-weight: 800; pointer-events: none;
+  box-shadow: 0 8px 20px -14px rgba(0, 0, 0, 0.8);
+}
+.acuity-eye-badge strong { font-weight: 900; white-space: nowrap; }
+.acuity-eye-badge__line {
+  padding-inline-start: 7px; border-inline-start: 1px solid rgba(255, 255, 255, 0.25);
+  color: #cbd5e1; font-size: 10.5px; font-weight: 700; white-space: nowrap;
+}
 
 .acuity-stage { width: min(100%, 900px); min-height: min(56vh, 520px); border-width: 2px; cursor: crosshair; touch-action: none; }
 .who-eyes-step2.is-clinical-fullscreen .acuity-main {

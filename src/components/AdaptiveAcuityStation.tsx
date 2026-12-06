@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { AlertTriangle, Eye, Maximize2, Minimize2 } from 'lucide-react';
 import { CalibrationData } from '../types';
-import { SNELLEN_LADDER, LOGMAR_MAP, UNTESTABLE_ACUITY_LABEL, getOptotypePixelSize } from '../utils/acuityMath';
+import { SNELLEN_LADDER, UNTESTABLE_ACUITY_LABEL, getOptotypePixelSize } from '../utils/acuityMath';
 import { useFeedback } from './FeedbackProvider';
 import { WashoutTimer } from './WashoutTimer';
 
@@ -30,6 +30,17 @@ interface AdaptiveAcuityProps {
 }
 
 const HOTV_LETTERS = ['H', 'O', 'T', 'V'] as const;
+
+/**
+ * Per-eye line criterion: the child reads up to four optotypes on the current
+ * line; three correct answers pass the line, two wrong answers fail it.
+ * Every line from 6/60 upwards is presented in order, so the recorded acuity
+ * is the last line that was actually completed — not a skipped fast-track
+ * approximation. Four-alternative guessing passes a line by chance only ~5%.
+ */
+const OPTOTYPES_PER_LINE = 4;
+const CORRECT_TO_PASS_LINE = 3;
+const WRONG_TO_FAIL_LINE = 2;
 
 const playTone = (frequency: number, duration = 0.08, volume = 0.03) => {
   try {
@@ -82,14 +93,21 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
   const { notify } = useFeedback();
   const [activeEye, setActiveEye] = useState<'OD' | 'OS' | 'COMPLETED'>(smartOd && smartOs ? 'COMPLETED' : 'OD');
   const [stepIndex, setStepIndex] = useState<number>(0);
-  /** Highest ladder line the child has passed (index into SNELLEN_LADDER). */
-  const [highestPassedIdx, setHighestPassedIdx] = useState<number | null>(null);
-  /** Lowest ladder line the child has failed (index into SNELLEN_LADDER). */
-  const [lowestFailedIdx, setLowestFailedIdx] = useState<number | null>(null);
   const [orientation, setOrientation] = useState<number>(0);
   const [targetLetter, setTargetLetter] = useState<string>('H');
+  /** Correct / wrong answers on the current line only (reset on every line). */
   const [correctCount, setCorrectCount] = useState<number>(0);
-  const [attemptCount, setAttemptCount] = useState<number>(0);
+  const [wrongCount, setWrongCount] = useState<number>(0);
+  /**
+   * OD is finished but OS has not started yet. This gate is mandatory so the
+   * examiner physically covers the right eye and uncovers the left one before
+   * any OS optotype is shown. The previous build jumped straight into OS and
+   * hid the eye label in fullscreen, making the second eye indistinguishable
+   * from the first.
+   */
+  const [awaitingEyeSwitch, setAwaitingEyeSwitch] = useState<boolean>(
+    () => Boolean(smartOd && !smartOs),
+  );
   const [isTrainingMode, setIsTrainingMode] = useState<boolean>(false);
   const [feedbackEffect, setFeedbackEffect] = useState<'correct' | 'wrong' | null>(null);
   const [timerActive, setTimerActive] = useState<boolean>(false);
@@ -140,9 +158,8 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
     setActiveEye(eye);
     setStepIndex(0);
     setCorrectCount(0);
-    setAttemptCount(0);
-    setHighestPassedIdx(null);
-    setLowestFailedIdx(null);
+    setWrongCount(0);
+    setAwaitingEyeSwitch(false);
     setIsTrainingMode(false);
     pickRandomTarget();
     onSmartTestStarted(eye);
@@ -176,15 +193,15 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
    * does the OD optotype appear and `Smart_Time_Sec` begin counting.
    */
   const [awaitingStart, setAwaitingStart] = useState<boolean>(
-    () => !(smartOd && smartOs) && !smartExaminerLocked,
+    () => !smartOd && !smartOs && !smartExaminerLocked,
   );
 
   useEffect(() => {
-    if (!smartOd && !timerActive && activeEye !== 'COMPLETED' && !smartExaminerLocked) {
+    if (!smartOd && !smartOs && !timerActive && activeEye !== 'COMPLETED' && !smartExaminerLocked) {
       // Re-arm the start card whenever the station is (re)entered idle.
       setAwaitingStart(true);
     }
-  }, [smartOd, timerActive, activeEye, smartExaminerLocked]);
+  }, [smartOd, smartOs, timerActive, activeEye, smartExaminerLocked]);
 
   /**
    * Explicit examiner gate: arms the OD test and starts the stopwatch.
@@ -227,14 +244,22 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
     navigator.vibrate?.([40, 60, 40]);
     if (activeEye === 'OD') {
       setSmartOd(thresholdSnellen);
-      notify(`اكتملت العين اليمنى: ${thresholdSnellen}. ننتقل إلى العين اليسرى.`, 'success');
-      startEyeTest('OS', true);
+      // Pause the clock during the cover-switch so Smart_Time_Sec counts only
+      // active testing, then show the OS gate. OS never starts on its own.
+      setTimerActive(false);
+      setAwaitingEyeSwitch(true);
+      setClinicalFullscreen(false);
+      notify(
+        `اكتملت العين اليمنى OD: ${thresholdSnellen}. غطِّ العين اليمنى واكشف اليسرى ثم ابدأ فحص OS.`,
+        'success',
+      );
     } else if (activeEye === 'OS') {
       setSmartOs(thresholdSnellen);
       setActiveEye('COMPLETED');
+      setAwaitingEyeSwitch(false);
       setTimerActive(false);
       onSmartTestCompleted();
-      notify(`اكتمل فحص العينين: اليمنى ${smartOd || 'غير مسجلة'}، اليسرى ${thresholdSnellen}.`, 'success');
+      notify(`اكتمل فحص العينين — OD: ${smartOd || 'غير مسجلة'} · OS: ${thresholdSnellen}.`, 'success');
     }
   };
 
@@ -242,120 +267,88 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
   // direct one-tap field action; the value remains per-eye and is saved in the
   // existing Smart_Snellen fields without changing the SPSS schema.
   const recordUntestable = () => {
-    if (activeEye === 'COMPLETED') return;
+    if (activeEye === 'COMPLETED' || awaitingStart || awaitingEyeSwitch) return;
     navigator.vibrate?.([40, 60, 40]);
     playEyeCompletedChime();
     if (activeEye === 'OD') {
       setSmartOd(UNTESTABLE_ACUITY_LABEL);
-      notify('سُجّل رمز 88 للعين اليمنى (إحالة وجوبية). ننتقل إلى العين اليسرى.', 'info');
-      startEyeTest('OS', true);
+      setTimerActive(false);
+      setAwaitingEyeSwitch(true);
+      setClinicalFullscreen(false);
+      notify(
+        'سُجّل رمز 88 للعين اليمنى (إحالة وجوبية). غطِّ العين اليمنى واكشف اليسرى ثم ابدأ فحص OS.',
+        'info',
+      );
     } else {
       setSmartOs(UNTESTABLE_ACUITY_LABEL);
       setActiveEye('COMPLETED');
+      setAwaitingEyeSwitch(false);
       setTimerActive(false);
       onSmartTestCompleted();
       notify('سُجّل رمز 88 للعين اليسرى. اكتمل فحص العينين (إحالة وجوبية وفق WHO 2025).', 'info');
     }
   };
 
+  /** Called only from the explicit OD→OS gate after the cover has been swapped. */
+  const beginSecondEye = () => {
+    if (!smartOd || activeEye === 'COMPLETED') return;
+    setAwaitingEyeSwitch(false);
+    startEyeTest('OS', true);
+    setClinicalFullscreen(true);
+  };
+
   /**
-   * Adaptive staircase scoring (WHO 2025 / SPIRIT protocol).
+   * Complete per-eye line test.
    *
-   * The previous implementation could oscillate forever between two adjacent
-   * lines whenever the child's true threshold lay between them (for example a
-   * child who passes 6/18 but fails 6/12: the old code walked 6/18 → 6/12 → 6/18
-   * → 6/12 without ever terminating).
-   *
-   * The fix tracks the bracket explicitly:
-   *  - `highestPassedIdx`: the best (smallest) line index the child has passed.
-   *  - `lowestFailedIdx`: the worst (largest) line index the child has failed.
-   *
-   * As soon as the two brackets touch, the threshold is known and the eye is
-   * concluded immediately with the best line actually passed.
+   * Every line from 6/60 upwards is presented in order. A line is passed with
+   * 3 correct answers out of at most 4 optotypes, and failed by 2 wrong answers
+   * (at most 4 presentations). On failure the last fully passed line becomes
+   * the eye's threshold; failing 6/60 records «أقل من 6/60». There is no
+   * fast-track jump: skipping lines made two lucky guesses look like 6/6.
    */
   const scoreAnswer = (isCorrect: boolean) => {
     if (isTrainingMode) {
       pickRandomTarget();
       return;
     }
-    const newAttempts = attemptCount + 1;
+    if (activeEye === 'COMPLETED' || awaitingStart || awaitingEyeSwitch) return;
+
     const newCorrect = isCorrect ? correctCount + 1 : correctCount;
-    setAttemptCount(newAttempts);
-    if (isCorrect) setCorrectCount(newCorrect);
+    const newWrong = isCorrect ? wrongCount : wrongCount + 1;
+    setCorrectCount(newCorrect);
+    setWrongCount(newWrong);
 
-    const lastIndex = SNELLEN_LADDER.length - 1;
-
-    if (isCorrect && newCorrect >= 2) {
-      // ---------- The line was PASSED ----------
-      const nextHighestPassed = Math.max(highestPassedIdx ?? -1, stepIndex);
-      setHighestPassedIdx(nextHighestPassed);
-
-      if (stepIndex === lastIndex) {
-        // 6/6 reached - nothing better exists on the ladder.
+    if (isCorrect) {
+      if (newCorrect >= CORRECT_TO_PASS_LINE) {
+        // ---------- The line was PASSED ----------
         setCorrectCount(0);
-        setAttemptCount(0);
-        concludeEye(SNELLEN_LADDER[stepIndex].snellen);
+        setWrongCount(0);
+        if (stepIndex >= SNELLEN_LADDER.length - 1) {
+          concludeEye(SNELLEN_LADDER[stepIndex].snellen);
+          return;
+        }
+        setStepIndex(stepIndex + 1);
+        pickRandomTarget();
         return;
       }
-
-      if (lowestFailedIdx !== null && stepIndex + 1 >= lowestFailedIdx) {
-        // The bracket closed: this line is the best one the child can read.
-        setCorrectCount(0);
-        setAttemptCount(0);
-        concludeEye(SNELLEN_LADDER[stepIndex].snellen);
-        return;
-      }
-
-      let nextIdx: number;
-      if (lowestFailedIdx === null) {
-        // Fast-track only while the ladder is still unknown.
-        if (stepIndex === 0) nextIdx = 4;
-        else if (stepIndex === 4) nextIdx = 7;
-        else nextIdx = Math.min(stepIndex + 1, lastIndex);
-      } else {
-        nextIdx = Math.min(stepIndex + 1, lastIndex);
-      }
-
-      if (nextIdx !== stepIndex) {
-        setStepIndex(nextIdx);
-        setCorrectCount(0);
-        setAttemptCount(0);
-      }
+      // More optotypes are needed on this line (maximum four presentations).
       pickRandomTarget();
       return;
     }
 
-    if (!isCorrect && newAttempts - newCorrect >= 2) {
+    if (newWrong >= WRONG_TO_FAIL_LINE) {
       // ---------- The line was FAILED ----------
-      const nextLowestFailed = Math.min(lowestFailedIdx ?? Number.MAX_SAFE_INTEGER, stepIndex);
-      setLowestFailedIdx(nextLowestFailed);
-
-      if (stepIndex === 0) {
-        // The chart floor was failed twice.
-        setCorrectCount(0);
-        setAttemptCount(0);
-        concludeEye('أقل من 6/60');
-        return;
-      }
-
-      if (highestPassedIdx !== null && stepIndex - 1 <= highestPassedIdx) {
-        // The bracket closed: the best passed line is the threshold.
-        setCorrectCount(0);
-        setAttemptCount(0);
-        concludeEye(SNELLEN_LADDER[highestPassedIdx].snellen);
-        return;
-      }
-
-      const nextIdx = stepIndex - 1;
-      setStepIndex(nextIdx);
       setCorrectCount(0);
-      setAttemptCount(0);
-      pickRandomTarget();
+      setWrongCount(0);
+      concludeEye(
+        stepIndex === 0
+          ? 'أقل من 6/60'
+          : SNELLEN_LADDER[stepIndex - 1].snellen,
+      );
       return;
     }
 
-    // The line is not yet decisive: keep testing on the same line.
-    if (!isCorrect) setCorrectCount(0);
+    // One wrong answer: the line can still be passed with three correct ones.
     pickRandomTarget();
   };
 
@@ -365,7 +358,7 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
   };
 
   const handleResponse = (chosenAngle: number) => {
-    if (activeEye === 'COMPLETED' && !isTrainingMode) return;
+    if ((activeEye === 'COMPLETED' && !isTrainingMode) || awaitingStart || awaitingEyeSwitch) return;
     navigator.vibrate?.(20);
     const isCorrect = chosenAngle === orientation;
     playResponseChime();
@@ -374,7 +367,7 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
   };
 
   const handleLetterResponse = (letter: string) => {
-    if (activeEye === 'COMPLETED' && !isTrainingMode) return;
+    if ((activeEye === 'COMPLETED' && !isTrainingMode) || awaitingStart || awaitingEyeSwitch) return;
     navigator.vibrate?.(20);
     const isCorrect = letter === targetLetter;
     playResponseChime();
@@ -391,7 +384,7 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
       }
       const target = e.target;
       if (target instanceof HTMLElement && target.closest('input, select, textarea, button, [contenteditable="true"]')) return;
-      if (!timerActive && !isTrainingMode) return;
+      if ((!timerActive && !isTrainingMode) || awaitingStart || awaitingEyeSwitch) return;
       if (activeEye === 'COMPLETED' && !isTrainingMode) return;
       if (mode === 'HOTV') {
         const key = e.key.toUpperCase();
@@ -417,11 +410,23 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeEye, isTrainingMode, timerActive, mode, orientation, targetLetter, attemptCount, correctCount, stepIndex, highestPassedIdx, lowestFailedIdx, clinicalFullscreen]);
+  }, [
+    activeEye,
+    isTrainingMode,
+    timerActive,
+    mode,
+    orientation,
+    targetLetter,
+    wrongCount,
+    correctCount,
+    stepIndex,
+    clinicalFullscreen,
+    awaitingStart,
+    awaitingEyeSwitch,
+  ]);
 
   const currentStep = SNELLEN_LADDER[stepIndex];
   const renderedSizePx = getOptotypePixelSize(currentStep, calibration.pxPerMM, calibration.testingDistanceMeters ?? 2.0);
-  const progressPercent = Math.min(100, Math.round((stepIndex / (SNELLEN_LADDER.length - 1)) * 100));
 
   const eyeLabel = activeEye === 'OD' ? 'العين اليمنى · OD' : activeEye === 'OS' ? 'العين اليسرى · OS' : 'اكتمل';
 
@@ -549,7 +554,8 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
         <div className="flex-1 grid place-items-center text-center p-8">
           <div>
             <h2 className="text-2xl font-extrabold">اكتمل فحص العينين</h2>
-            <p className="mt-2 text-sm text-white/60">اليمنى {smartOd || '—'} · اليسرى {smartOs || '—'}</p>
+            <p className="mt-2 text-sm text-white/60">اليمنى OD: {smartOd || '—'} · اليسرى OS: {smartOs || '—'}</p>
+            <p className="mt-1 text-xs text-white/45">فُحصت كل عين على حدة بالترتيب: OD ثم OS.</p>
             <button
               type="button"
               onClick={onProceedToBiometry}
@@ -567,9 +573,11 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
             <span className="acuity-start-card__icon" aria-hidden="true">
               <Eye size={30} />
             </span>
+            <span className="acuity-eye-step">العين 1 من 2 · OD</span>
             <h2 className="acuity-start-card__title">👁️ ابدأ فحص العين اليمنى OD</h2>
             <ul className="acuity-start-card__list">
               <li>الطفل على بُعد <strong>{(calibration.testingDistanceMeters ?? 2.0).toFixed(1)} متر</strong>، والعين اليسرى مغطاة.</li>
+              <li>كل سطر يُقيَّم بـ {CORRECT_TO_PASS_LINE} إجابات صحيحة من {OPTOTYPES_PER_LINE} رموز قبل الانتقال إلى السطر الأصعب.</li>
               <li>المس الشاشة: في وضع E باتجاه الفتحة، وفي وضع HOTV ربع الحرف (H O T V من اليسار).</li>
             </ul>
             <button
@@ -605,6 +613,32 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
             </div>
           </div>
         </div>
+      ) : awaitingEyeSwitch ? (
+        /* -------- Mandatory OD→OS cover switch (no timer, no optotype) -------- */
+        <div className="acuity-start-gate flex-1 grid place-items-center p-6">
+          <div className="acuity-start-card acuity-switch-card">
+            <span className="acuity-start-card__icon" aria-hidden="true">
+              <Eye size={30} />
+            </span>
+            <span className="acuity-eye-step">العين 2 من 2 · OS</span>
+            <h2 className="acuity-start-card__title">انتقل إلى العين اليسرى OS</h2>
+            <p className="acuity-switch-result">
+              نتيجة العين اليمنى OD: <strong>{smartOd || '—'}</strong>
+            </p>
+            <ul className="acuity-start-card__list">
+              <li>غطِّ العين اليمنى بالكامل، ولا ترفع الغطاء أثناء فحص العين اليسرى.</li>
+              <li>تأكد أن العين اليسرى مفتوحة ومواجهة للشاشة على بُعد <strong>{(calibration.testingDistanceMeters ?? 2.0).toFixed(1)} متر</strong>.</li>
+              <li>سيبدأ فحص OS من السطر الأول، ويُسجَّل آخر سطر يجتازه الطفل فعلياً.</li>
+            </ul>
+            <button
+              type="button"
+              onClick={beginSecondEye}
+              className="acuity-start-card__btn"
+            >
+              ابدأ فحص العين اليسرى
+            </button>
+          </div>
+        </div>
       ) : (
         <>
           {/* Center Stage */}
@@ -629,7 +663,9 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
                     />
                   ))}
                 </span>
-                <span className="acuity-hud-mode">{mode === 'HOTV' ? 'HOTV' : 'Tumbling E'}</span>
+                <span className="acuity-hud-mode">
+                  السطر {stepIndex + 1}/{SNELLEN_LADDER.length} · {correctCount}/{CORRECT_TO_PASS_LINE}
+                </span>
               </div>
               )}
 
@@ -644,6 +680,16 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
                 >
                   <Minimize2 size={18} aria-hidden="true" />
                 </button>
+              )}
+
+              {clinicalFullscreen && (
+                <div className="acuity-eye-badge" role="status" aria-live="polite">
+                  <Eye size={15} aria-hidden="true" />
+                  <strong>{activeEye === 'OD' ? 'العين اليمنى OD' : 'العين اليسرى OS'}</strong>
+                  <span className="acuity-eye-badge__line">
+                    السطر {stepIndex + 1}/{SNELLEN_LADDER.length} · {correctCount}/{CORRECT_TO_PASS_LINE}
+                  </span>
+                </div>
               )}
 
               <div
