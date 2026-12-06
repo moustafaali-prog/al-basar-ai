@@ -143,6 +143,28 @@ export interface EyeLandmarks {
   pupilConfidence: number;
 }
 
+/**
+ * Luminance distribution of the analysis frame (0..1 scale).
+ *
+ * Dark classroom cameras are common: the sensor exposes for the bright
+ * blackboard/window, leaving the child's eye band underexposed. The analyser
+ * normalizes that band before running the pupil/reflex detector, so a genuinely
+ * usable photo is not rejected just because the exposure meter guessed wrong.
+ */
+export interface ExposureStats {
+  mean: number;
+  median: number;
+  p05: number;
+  p95: number;
+  /** Brightest pixel; used to keep the corneal reflex white after a dark lift. */
+  max: number;
+  /** Share of pixels below 0.25 luminance. */
+  darkRatio: number;
+  isUnderexposed: boolean;
+  isLowContrast: boolean;
+  isOverexposed: boolean;
+}
+
 export interface OcularFrameAnalysis {
   landmarks: Record<EyeKey, EyeLandmarks>;
   /** Normalized Laplacian variance over the eye band (0..1 luminance scale). */
@@ -156,6 +178,12 @@ export interface OcularFrameAnalysis {
   /** Millimetres per analysis pixel, derived from the (detected or standard) HVID. */
   mmPerPx: number;
   transform: AnalysisTransform;
+  /** Exposure of the frame actually fed into the landmark detector. */
+  exposure: ExposureStats;
+  /** Exposure of the source frame before local normalization. */
+  exposureBefore: ExposureStats;
+  /** True when local exposure normalization changed the analysis frame. */
+  exposureEnhanced: boolean;
   /** Number of full-resolution frames fused into this result (1 for a single upload). */
   burstCount?: number;
 }
@@ -721,7 +749,7 @@ const findCornealReflex = (
 
       const index = (y * width + x) * 4;
       const whiteness = Math.min(data[index], data[index + 1], data[index + 2]) / 255;
-      if (whiteness < 0.62) continue;
+      if (whiteness < 0.56) continue;
 
       // Prefer the brightest, whitest pixel and only gently penalise distance
       // so a physiologic kappa offset is not pulled back to the pupil centre.
@@ -941,6 +969,216 @@ export const buildAnalysisFrame = (image: OcularFrameSource, fit: AnalysisFit = 
   };
 };
 
+/* ------------------------------------------------------------------ *
+ * Exposure normalization (dark classroom cameras)
+ * ------------------------------------------------------------------ */
+
+const percentileFromHistogram = (histogram: Uint32Array, total: number, ratio: number): number => {
+  if (total <= 0) return 0;
+  const target = total * ratio;
+  let accumulated = 0;
+  for (let index = 0; index < histogram.length; index += 1) {
+    accumulated += histogram[index];
+    if (accumulated >= target) return index / 255;
+  }
+  return 1;
+};
+
+/**
+ * Measures the luminance distribution inside a rectangle of RGBA pixels.
+ * `bounds` lets a contained portrait exclude the neutral letterbox bars.
+ */
+export const computeExposureStats = (
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  bounds?: FrameBounds,
+): ExposureStats => {
+  const x0 = Math.max(0, Math.floor(bounds?.x0 ?? 0));
+  const x1 = Math.min(width - 1, Math.ceil(bounds?.x1 ?? width - 1));
+  const y0 = Math.max(0, Math.floor(bounds?.y0 ?? 0));
+  const y1 = Math.min(height - 1, Math.ceil(bounds?.y1 ?? height - 1));
+
+  const histogram = new Uint32Array(256);
+  let count = 0;
+  let sum = 0;
+  let darkPixels = 0;
+  let max = 0;
+
+  for (let y = y0; y <= y1; y += 1) {
+    for (let x = x0; x <= x1; x += 1) {
+      const index = (y * width + x) * 4;
+      const luma = Math.round(
+        0.299 * data[index] + 0.587 * data[index + 1] + 0.114 * data[index + 2],
+      );
+      histogram[luma] += 1;
+      count += 1;
+      sum += luma;
+      if (luma < 64) darkPixels += 1;
+      if (luma > max) max = luma;
+    }
+  }
+
+  if (count === 0) {
+    return {
+      mean: 0,
+      median: 0,
+      p05: 0,
+      p95: 0,
+      max: 0,
+      darkRatio: 1,
+      isUnderexposed: true,
+      isLowContrast: true,
+      isOverexposed: false,
+    };
+  }
+
+  const mean = sum / (count * 255);
+  const median = percentileFromHistogram(histogram, count, 0.5);
+  const p05 = percentileFromHistogram(histogram, count, 0.05);
+  const p95 = percentileFromHistogram(histogram, count, 0.95);
+
+  return {
+    mean,
+    median,
+    p05,
+    p95,
+    max: max / 255,
+    darkRatio: darkPixels / count,
+    isUnderexposed: mean < 0.42 || median < 0.44,
+    isLowContrast: p95 - p05 < 0.26,
+    isOverexposed: p95 > 0.985 && mean > 0.78,
+  };
+};
+
+interface ExposureNormalization {
+  before: ExposureStats;
+  after: ExposureStats;
+  applied: boolean;
+  gamma: number;
+}
+
+/**
+ * Applies a monotonic levels + gamma lift to underexposed pixels.
+ *
+ * Why not histogram equalization: the pupil is intentionally the darkest region
+ * and the corneal reflex the brightest. Equalization flattens both, while a
+ * monotonic LUT keeps their relative positions intact — exactly what the
+ * Hirschberg geometry depends on. The white-point stretch matters because a
+ * dark sensor can render a genuine Purkinje reflex at 45/255; gamma alone can
+ * never push that above the detector's whiteness gate.
+ */
+export const normalizeExposureInPlace = (
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  bounds?: FrameBounds,
+  options: { force?: boolean; targetMedian?: number } = {},
+): ExposureNormalization => {
+  const before = computeExposureStats(data, width, height, bounds);
+  const targetMedian = Math.min(0.72, Math.max(0.46, options.targetMedian ?? 0.54));
+
+  if (!options.force && !before.isUnderexposed) {
+    return { before, after: before, applied: false, gamma: 1 };
+  }
+
+  // A fully black frame (lens covered or a dead camera) cannot be recovered;
+  // report no enhancement so the UI keeps the "still too dark" warning only.
+  if (before.max < 0.01) {
+    return { before, after: before, applied: false, gamma: 1 };
+  }
+
+  // No black-point clipping: the brown iris must stay clearly brighter than the
+  // pupil, otherwise the connected-component detector merges iris + pupil into
+  // one oversized disc and HVID/reflex geometry collapses. A white-point stretch
+  // plus gamma preserves that ordering.
+  const whitePoint = Math.min(1, Math.max(0.22, before.p95 * 1.1, before.max * 1.06));
+
+  // Solve the gamma that brings the stretched median onto the target. A scene
+  // whose levels stretch already landed near the target keeps gamma at 1.
+  const normalizedMedian = Math.min(
+    0.95,
+    Math.max(0.02, (before.median || before.mean) / whitePoint),
+  );
+  let gamma = normalizedMedian < targetMedian
+    ? Math.log(normalizedMedian) / Math.log(targetMedian)
+    : 1;
+  if (!Number.isFinite(gamma)) gamma = 1;
+  gamma = Math.max(1, Math.min(2.4, gamma));
+
+  const lut = new Uint8ClampedArray(256);
+  for (let value = 0; value < 256; value += 1) {
+    const normalized = Math.min(1, Math.max(0, (value / 255) / whitePoint));
+    lut[value] = Math.round(255 * Math.pow(normalized, 1 / gamma));
+  }
+
+  for (let index = 0; index < data.length; index += 4) {
+    data[index] = lut[data[index]];
+    data[index + 1] = lut[data[index + 1]];
+    data[index + 2] = lut[data[index + 2]];
+  }
+
+  const after = computeExposureStats(data, width, height, bounds);
+  return { before, after, applied: true, gamma };
+};
+
+export interface FrameEnhancement {
+  /** Full-resolution (capped) canvas with the same geometry as the source. */
+  canvas: HTMLCanvasElement;
+  applied: boolean;
+  gamma: number;
+  before: ExposureStats;
+  after: ExposureStats;
+}
+
+/**
+ * Produces a display/storage copy of a captured frame with the eye band lifted
+ * out of underexposure. Applied once, before preview and JPEG compression, so
+ * the saved diagnostic photo is the same image the examiner reviewed.
+ */
+export const enhanceLowLightFrame = (
+  source: OcularFrameSource,
+  maxDimension = 1920,
+): FrameEnhancement => {
+  const sourceWidth = source instanceof HTMLImageElement
+    ? source.naturalWidth || source.width
+    : source.width;
+  const sourceHeight = source instanceof HTMLImageElement
+    ? source.naturalHeight || source.height
+    : source.height;
+
+  const scale = Math.min(1, maxDimension / Math.max(1, sourceWidth, sourceHeight));
+  const width = Math.max(1, Math.round(sourceWidth * scale));
+  const height = Math.max(1, Math.round(sourceHeight * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
+  if (!context) {
+    const empty = computeExposureStats(new Uint8ClampedArray(0), 1, 1);
+    return { canvas, applied: false, gamma: 1, before: empty, after: empty };
+  }
+
+  context.imageSmoothingEnabled = true;
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(source, 0, 0, width, height);
+  const imageData = context.getImageData(0, 0, width, height);
+  const normalization = normalizeExposureInPlace(imageData.data, width, height);
+
+  if (normalization.applied) {
+    context.putImageData(imageData, 0, 0);
+  }
+
+  return {
+    canvas,
+    applied: normalization.applied,
+    gamma: normalization.gamma,
+    before: normalization.before,
+    after: normalization.after,
+  };
+};
+
 /**
  * Ranks two landmark sets so the better eye pair wins without user input.
  * Reflexes are weighted highest because they are the hardest landmark to
@@ -988,34 +1226,93 @@ export const analyzeOcularFrame = (
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) throw new Error('تعذر قراءة الصورة للتحليل.');
   const imageData = ctx.getImageData(0, 0, ANALYSIS_WIDTH, ANALYSIS_HEIGHT);
-  const raw = buildLuminanceMap(imageData.data, ANALYSIS_WIDTH, ANALYSIS_HEIGHT);
-  const blurred = boxBlur(raw, ANALYSIS_WIDTH, ANALYSIS_HEIGHT, 2);
+  const sourceData = new Uint8ClampedArray(imageData.data);
 
-  // The old fixed ROIs assumed the eyes landed on one exact template. Locate a
-  // plausible pupil pair first, then let the precise detector refine it; the
-  // template pair stays as a safe fallback when the photo has no clear pair.
-  const located = locateEyeRois(blurred, ANALYSIS_WIDTH, ANALYSIS_HEIGHT);
-  const fixedLandmarks = {
-    OD: detectEyeLandmarks(blurred, raw, imageData.data, ANALYSIS_WIDTH, ANALYSIS_HEIGHT, 'OD'),
-    OS: detectEyeLandmarks(blurred, raw, imageData.data, ANALYSIS_WIDTH, ANALYSIS_HEIGHT, 'OS'),
+  // A contained portrait has neutral bars around the photo. Exclude them from
+  // the exposure statistics so they cannot hide a genuinely dark eye band.
+  const drawnX0 = Math.max(0, Math.floor(transform.offsetX));
+  const drawnY0 = Math.max(0, Math.floor(transform.offsetY));
+  const drawnX1 = Math.min(ANALYSIS_WIDTH - 1, Math.ceil(transform.offsetX + transform.imgWidth * transform.scale));
+  const drawnY1 = Math.min(ANALYSIS_HEIGHT - 1, Math.ceil(transform.offsetY + transform.imgHeight * transform.scale));
+  const exposureBounds: FrameBounds | undefined = drawnX1 > drawnX0 && drawnY1 > drawnY0
+    ? { x0: drawnX0, y0: drawnY0, x1: drawnX1, y1: drawnY1 }
+    : undefined;
+
+  // Automatic exposure compensation of the analysis frame. This runs on the
+  // downscaled 600×300 copy, so it is cheap enough even on a low-end phone and
+  // never changes the stored photo geometry.
+  const exposureResult = normalizeExposureInPlace(
+    imageData.data,
+    ANALYSIS_WIDTH,
+    ANALYSIS_HEIGHT,
+    exposureBounds,
+  );
+
+  const detectPair = (
+    rawMap: Float32Array,
+    blurredMap: Float32Array,
+    pixels: Uint8ClampedArray,
+  ): Record<EyeKey, EyeLandmarks> => {
+    // The old fixed ROIs assumed the eyes landed on one exact template. Locate a
+    // plausible pupil pair first, then let the precise detector refine it; the
+    // template pair stays as a safe fallback when the photo has no clear pair.
+    const located = locateEyeRois(blurredMap, ANALYSIS_WIDTH, ANALYSIS_HEIGHT);
+    const fixedLandmarks = {
+      OD: detectEyeLandmarks(blurredMap, rawMap, pixels, ANALYSIS_WIDTH, ANALYSIS_HEIGHT, 'OD'),
+      OS: detectEyeLandmarks(blurredMap, rawMap, pixels, ANALYSIS_WIDTH, ANALYSIS_HEIGHT, 'OS'),
+    };
+    const dynamicLandmarks = located
+      ? {
+          OD: detectEyeLandmarks(blurredMap, rawMap, pixels, ANALYSIS_WIDTH, ANALYSIS_HEIGHT, 'OD', located.OD),
+          OS: detectEyeLandmarks(blurredMap, rawMap, pixels, ANALYSIS_WIDTH, ANALYSIS_HEIGHT, 'OS', located.OS),
+        }
+      : null;
+
+    const dynamicIsCoherent = Boolean(dynamicLandmarks && located
+      && (!dynamicLandmarks.OD.pupil
+        || Math.hypot(dynamicLandmarks.OD.pupil.x - located.OD.cx, dynamicLandmarks.OD.pupil.y - located.OD.cy) <= 26)
+      && (!dynamicLandmarks.OS.pupil
+        || Math.hypot(dynamicLandmarks.OS.pupil.x - located.OS.cx, dynamicLandmarks.OS.pupil.y - located.OS.cy) <= 26));
+
+    return dynamicLandmarks && dynamicIsCoherent
+      && scoreEyePair(dynamicLandmarks) >= scoreEyePair(fixedLandmarks)
+      ? dynamicLandmarks
+      : fixedLandmarks;
   };
-  const dynamicLandmarks = located
-    ? {
-        OD: detectEyeLandmarks(blurred, raw, imageData.data, ANALYSIS_WIDTH, ANALYSIS_HEIGHT, 'OD', located.OD),
-        OS: detectEyeLandmarks(blurred, raw, imageData.data, ANALYSIS_WIDTH, ANALYSIS_HEIGHT, 'OS', located.OS),
-      }
-    : null;
 
-  const dynamicIsCoherent = Boolean(dynamicLandmarks && located
-    && (!dynamicLandmarks.OD.pupil
-      || Math.hypot(dynamicLandmarks.OD.pupil.x - located.OD.cx, dynamicLandmarks.OD.pupil.y - located.OD.cy) <= 26)
-    && (!dynamicLandmarks.OS.pupil
-      || Math.hypot(dynamicLandmarks.OS.pupil.x - located.OS.cx, dynamicLandmarks.OS.pupil.y - located.OS.cy) <= 26));
+  let raw = buildLuminanceMap(imageData.data, ANALYSIS_WIDTH, ANALYSIS_HEIGHT);
+  let blurred = boxBlur(raw, ANALYSIS_WIDTH, ANALYSIS_HEIGHT, 2);
+  let pixelsUsed = imageData.data;
+  let landmarks = detectPair(raw, blurred, pixelsUsed);
+  let exposure = exposureResult.after;
+  let exposureEnhanced = exposureResult.applied;
 
-  const landmarks = dynamicLandmarks && dynamicIsCoherent
-    && scoreEyePair(dynamicLandmarks) >= scoreEyePair(fixedLandmarks)
-    ? dynamicLandmarks
-    : fixedLandmarks;
+  // Very dark frames can still hide the pupil after the first lift. Retry once
+  // with a stronger, contrast-targeted normalization, but only accept the retry
+  // when it gives a strictly better eye pair. This prevents noise amplification
+  // from fabricating landmarks.
+  const missingEye = !landmarks.OD.pupil || !landmarks.OS.pupil;
+  if (missingEye && exposureResult.before.isUnderexposed) {
+    const strongData = new Uint8ClampedArray(sourceData);
+    const strong = normalizeExposureInPlace(
+      strongData,
+      ANALYSIS_WIDTH,
+      ANALYSIS_HEIGHT,
+      exposureBounds,
+      { force: true, targetMedian: 0.62 },
+    );
+    const strongRaw = buildLuminanceMap(strongData, ANALYSIS_WIDTH, ANALYSIS_HEIGHT);
+    const strongBlurred = boxBlur(strongRaw, ANALYSIS_WIDTH, ANALYSIS_HEIGHT, 2);
+    const strongLandmarks = detectPair(strongRaw, strongBlurred, strongData);
+    if (scoreEyePair(strongLandmarks) > scoreEyePair(landmarks)) {
+      landmarks = strongLandmarks;
+      raw = strongRaw;
+      blurred = strongBlurred;
+      pixelsUsed = strongData;
+      exposure = strong.after;
+      exposureEnhanced = true;
+    }
+  }
 
   // Measure sharpness/contrast around the eyes that were actually found, not a
   // generic template band. A close-up and a wide classroom portrait then share
@@ -1068,6 +1365,9 @@ export const analyzeOcularFrame = (
     isBlurred,
     hasGlare,
     glareRatio,
+    exposure,
+    exposureBefore: exposureResult.before,
+    exposureEnhanced,
     mmPerPx: STANDARD_PEDIATRIC_HVID_MM / hvidPx,
     transform,
     burstCount: 1,
@@ -1083,6 +1383,35 @@ const medianPoint = (points: ImagePoint[]): ImagePoint | null => {
   const x = median(points.map((point) => point.x));
   const y = median(points.map((point) => point.y));
   return x === null || y === null ? null : { x, y };
+};
+
+const mergeExposureStats = (values: ExposureStats[]): ExposureStats => {
+  if (values.length === 0) {
+    return {
+      mean: 0,
+      median: 0,
+      p05: 0,
+      p95: 0,
+      max: 0,
+      darkRatio: 1,
+      isUnderexposed: true,
+      isLowContrast: true,
+      isOverexposed: false,
+    };
+  }
+  const numericMedian = (pick: (value: ExposureStats) => number): number =>
+    median(values.map(pick)) ?? 0;
+  return {
+    mean: numericMedian((value) => value.mean),
+    median: numericMedian((value) => value.median),
+    p05: numericMedian((value) => value.p05),
+    p95: numericMedian((value) => value.p95),
+    max: numericMedian((value) => value.max),
+    darkRatio: numericMedian((value) => value.darkRatio),
+    isUnderexposed: values.some((value) => value.isUnderexposed),
+    isLowContrast: values.some((value) => value.isLowContrast),
+    isOverexposed: values.some((value) => value.isOverexposed),
+  };
 };
 
 /**
@@ -1158,6 +1487,9 @@ export const mergeOcularAnalyses = (frames: OcularFrameAnalysis[]): OcularFrameA
     isBlurred: sharpness < LAPLACIAN_VARIANCE_MIN || contrast < CONTRAST_STD_MIN,
     hasGlare: glareRatio > GLARE_SPAN_THRESHOLD,
     glareRatio,
+    exposure: mergeExposureStats(frames.map((frame) => frame.exposure)),
+    exposureBefore: mergeExposureStats(frames.map((frame) => frame.exposureBefore)),
+    exposureEnhanced: frames.some((frame) => frame.exposureEnhanced),
     mmPerPx: STANDARD_PEDIATRIC_HVID_MM / hvidPx,
     transform: frames[0].transform,
     burstCount: frames.length,

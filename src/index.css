@@ -760,6 +760,41 @@ details.m3-details[open] > summary { border-bottom: 1px solid var(--m3-border); 
 .ocular-status.is-info { border-color: #bae6fd; background: #eff6ff; color: #075985; }
 .ocular-status.is-warn { border-color: var(--m3-warn-border); background: var(--m3-warn-soft); color: #7c3b04; }
 
+/* Step 3: live low-light guidance, local exposure lift and AI readout. */
+.capture-light-warning {
+  display: flex; align-items: center; gap: 6px; margin: 8px 2px 0;
+  color: #92400e; font-size: 11px; font-weight: 800; line-height: 1.5;
+}
+.capture-light-warning svg { flex: 0 0 auto; color: #d97706; }
+.capture-exposure-note {
+  display: flex; align-items: flex-start; gap: 6px; margin: 8px 2px 0;
+  font-size: 11px; font-weight: 700; line-height: 1.55;
+}
+.capture-exposure-note svg { flex: 0 0 auto; margin-top: 1px; }
+.capture-exposure-note.is-enhanced { color: #0369a1; }
+.capture-exposure-note.is-dark,
+.capture-exposure-note.is-overexposed { color: #9a3412; }
+.ocular-ai-readout {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+  margin-top: 10px; padding: 8px 10px; border: 1px solid #c7d8fb;
+  border-radius: 12px; background: #f4f8ff;
+}
+.ocular-ai-readout__title {
+  display: inline-flex; align-items: center; gap: 4px;
+  color: var(--m3-primary); font-size: 10.5px; font-weight: 900;
+}
+.ocular-ai-readout__eye {
+  display: inline-flex; align-items: center; gap: 5px;
+  color: var(--m3-text-soft); font-size: 10px; font-weight: 800;
+}
+.ocular-ai-readout__eye strong { color: var(--m3-text); font-size: 10px; }
+.ocular-ai-readout__eye .is-ok { color: #2f6b42; }
+.ocular-ai-readout__eye .is-miss { color: #b45309; }
+.ocular-ai-readout__boost {
+  margin-inline-start: auto; padding: 2px 7px; border-radius: 999px;
+  background: #e0f2fe; color: #075985; font-size: 9.5px; font-weight: 900;
+}
+
 /* Numbered manual landmark sequence */
 .manual-flow {
   margin-top: 10px; padding: 12px; border: 1px solid #c7d8fb; border-radius: 16px;

@@ -26,9 +26,11 @@ import {
   analyzeOcularFrame,
   computeMRD1FromLandmarks,
   computeNetHirschberg,
+  enhanceLowLightFrame,
   eyeAtAnalysisPoint,
   mergeOcularAnalyses,
   validateOcularRanges,
+  type ExposureStats,
   type EyeKey,
   type EyeLandmarks,
   type ImagePoint,
@@ -88,6 +90,35 @@ const CAMERA_LOCK_SUPPRESS_MS = 3500;
 const CAMERA_START_TIMEOUT_MS = 12000;
 const CAMERA_PREVIEW_TIMEOUT_MS = 6000;
 
+const EMPTY_EXPOSURE: ExposureStats = {
+  mean: 0,
+  median: 0,
+  p05: 0,
+  p95: 0,
+  max: 0,
+  darkRatio: 1,
+  isUnderexposed: true,
+  isLowContrast: true,
+  isOverexposed: false,
+};
+
+/** Mean luminance of the current video frame (0..1), or null before metadata. */
+const sampleVideoLuminance = (video: HTMLVideoElement): number | null => {
+  if (!video.videoWidth || !video.videoHeight) return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 36;
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  if (!context) return null;
+  context.drawImage(video, 0, 0, canvas.width, canvas.height);
+  const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
+  let sum = 0;
+  for (let index = 0; index < data.length; index += 4) {
+    sum += (0.299 * data[index] + 0.587 * data[index + 1] + 0.114 * data[index + 2]) / 255;
+  }
+  return sum / (canvas.width * canvas.height);
+};
+
 const waitFor = (milliseconds: number): Promise<void> => new Promise((resolve) => {
   window.setTimeout(resolve, milliseconds);
 });
@@ -127,7 +158,9 @@ const canvasToImage = (canvas: HTMLCanvasElement): Promise<HTMLImageElement> => 
   const image = new Image();
   image.onload = () => resolve(image);
   image.onerror = () => reject(new Error('تعذر تجهيز معاينة الصورة الملتقطة.'));
-  image.src = canvas.toDataURL('image/png');
+  // JPEG preview keeps a 1080p frame small enough for low-RAM Android phones;
+  // the stored photo is re-encoded separately at the study quality (q0.85).
+  image.src = canvas.toDataURL('image/jpeg', 0.92);
 });
 
 /**
@@ -449,6 +482,9 @@ const createFallbackAnalysis = (image: HTMLImageElement): OcularFrameAnalysis =>
     isBlurred: false,
     hasGlare: false,
     glareRatio: 0,
+    exposure: EMPTY_EXPOSURE,
+    exposureBefore: EMPTY_EXPOSURE,
+    exposureEnhanced: false,
     mmPerPx: STANDARD_PEDIATRIC_HVID_MM / FALLBACK_HVID_PX,
     transform: {
       imgWidth: image.naturalWidth || ANALYSIS_WIDTH,
@@ -544,6 +580,9 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
   const [stabilityState, setStabilityState] = useState<StabilityState>('idle');
   const [cameraLockLabel, setCameraLockLabel] = useState('');
   const [burstActive, setBurstActive] = useState(false);
+  const [captureEnhancement, setCaptureEnhancement] = useState<'none' | 'enhanced' | 'dark' | 'overexposed'>('none');
+  const [liveLowLight, setLiveLowLight] = useState(false);
+  const liveLowLightRef = useRef(false);
 
   const [autoStatus, setAutoStatus] = useState<AutoStatus>('idle');
   const [autoMessage, setAutoMessage] = useState('');
@@ -619,6 +658,8 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
       unstableStreak: 0,
       lockSuppressedUntil: 0,
     };
+    liveLowLightRef.current = false;
+    setLiveLowLight(false);
     setStabilityState('idle');
   }, []);
 
@@ -724,13 +765,26 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
       return false;
     }
 
+    const pupilCount = Number(Boolean(nextPoints.OD.pupil)) + Number(Boolean(nextPoints.OS.pupil));
+    const reflexCount = Number(Boolean(nextPoints.OD.reflex)) + Number(Boolean(nextPoints.OS.reflex));
+    const confidence = Math.round(
+      ((result.landmarks.OD.pupilConfidence + result.landmarks.OS.pupilConfidence) / 2) * 100,
+    );
+    const detectionSummary = pupilCount === 2
+      ? reflexCount === 2
+        ? `رُصدت الحدقتان والانعكاسان (ثقة ${confidence}%)`
+        : reflexCount === 1
+          ? 'رُصدت الحدقتان وانعكاس واحد فقط'
+          : 'رُصدت الحدقتان ولم يُرصد الانعكاس'
+      : `رُصدت ${pupilCount} من الحدقتين`;
+
     setAutoStatus('done');
     setAutoMessage(
       !outcome.mrdAvailable
-        ? 'تم حساب Hirschberg. أكمل MRD₁ يدوياً من الشريط الظاهر.'
+        ? `تحليل ذكي محلي: ${detectionSummary}. أكمل MRD₁ يدوياً من الشريط الظاهر.`
         : burstCount > 1
-          ? `تم حفظ الصورة ودمج ${burstCount} إطارات — القياس جاهز.`
-          : 'تم حفظ الصورة واستخراج القياس — راجع القيم.',
+          ? `تحليل ذكي محلي: ${detectionSummary} — دُمجت ${burstCount} إطارات والقياس جاهز.`
+          : `تحليل ذكي محلي: ${detectionSummary} — القياس جاهز.`,
     );
     return true;
   }, [
@@ -796,8 +850,22 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
     }
   }, [onEyePhotoCaptured]);
 
-  const processLoadedImage = useCallback((image: HTMLImageElement) => {
-    setUserImage(image);
+  const processLoadedImage = useCallback(async (image: HTMLImageElement) => {
+    // Uploaded phone portraits are frequently underexposed for the same reason
+    // as live frames. Normalize once before preview/analysis so both paths use
+    // the same enhanced image.
+    const enhancement = enhanceLowLightFrame(image);
+    const prepared = enhancement.applied ? await canvasToImage(enhancement.canvas) : image;
+    setCaptureEnhancement(
+      enhancement.after.mean < 0.26
+        ? 'dark'
+        : enhancement.applied
+          ? 'enhanced'
+          : enhancement.before.isOverexposed
+            ? 'overexposed'
+            : 'none',
+    );
+    setUserImage(prepared);
     setAnalysis(null);
     setAuditPoints(emptyAuditPoints());
     setQualityState('idle');
@@ -810,8 +878,8 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
     setManualMode(false);
     setManualStepIndex(0);
     lidWarningShownRef.current = false;
-    void emitCompressedPhoto(image);
-    window.setTimeout(() => runAutoDetection(image), 60);
+    void emitCompressedPhoto(prepared);
+    window.setTimeout(() => runAutoDetection(prepared), 60);
   }, [emitCompressedPhoto, runAutoDetection, setAIQualityFlag, setHirschbergRecorded, setMrd1Recorded]);
 
   const configureCameraTrack = useCallback(async (stream: MediaStream, facing: 'user' | 'environment') => {
@@ -844,14 +912,13 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
       await applyAdvancedTrackConstraints(track, continuous);
     }
 
-    // Torch / flash: only the rear camera exposes it, and it removes the corneal
-    // reflex washout that ruins the Hirschberg measurement in dim classrooms.
-    const supportsTorch = capabilities.torch === true;
+    // Torch / flash: expose the manual toggle on the rear camera. It is switched
+    // on automatically only when the first preview sample is genuinely dark
+    // (see startCamera), so daylight captures do not get an unnecessary glare
+    // source aimed at the child's cornea.
+    const supportsTorch = capabilities.torch === true && facing === 'environment';
     setTorchSupported(supportsTorch);
-    if (supportsTorch && facing === 'environment') {
-      const applied = await applyAdvancedTrackConstraints(track, { torch: true });
-      setTorchOn(applied.includes('torch'));
-    }
+    setTorchOn(false);
   }, []);
 
   /** One-tap torch toggle (rear camera only). */
@@ -880,13 +947,16 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
 
     const constraints: ExtendedTrackConstraintSet = {};
     if (locked) {
+      // Lock focus only. Switching `exposureMode` to `manual` without an explicit
+      // exposureTime/ISO is accepted by some Android builds but silently parks
+      // the sensor at a very dark exposure — the exact reason captured frames
+      // looked black while the live preview appeared usable. Exposure stays
+      // continuous for the whole 300 ms burst instead.
       if (capabilities.focusMode?.includes('single-shot')) constraints.focusMode = 'single-shot';
-      else if (capabilities.focusMode?.includes('manual')) constraints.focusMode = 'manual';
-      if (capabilities.exposureMode?.includes('manual')) constraints.exposureMode = 'manual';
-      else if (capabilities.exposureMode?.includes('single-shot')) constraints.exposureMode = 'single-shot';
     } else {
       if (capabilities.focusMode?.includes('continuous')) constraints.focusMode = 'continuous';
       if (capabilities.exposureMode?.includes('continuous')) constraints.exposureMode = 'continuous';
+      if (capabilities.whiteBalanceMode?.includes('continuous')) constraints.whiteBalanceMode = 'continuous';
     }
 
     if (Object.keys(constraints).length === 0) {
@@ -903,8 +973,7 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
     }
 
     const focusLocked = appliedKeys.includes('focusMode');
-    const exposureLocked = appliedKeys.includes('exposureMode');
-    const label = focusLocked && exposureLocked ? 'AF/AE' : focusLocked ? 'AF' : exposureLocked ? 'AE' : '';
+    const label = focusLocked ? 'AF' : '';
     cameraLockedRef.current = Boolean(label);
     setCameraLockLabel(label);
     return Boolean(label);
@@ -913,7 +982,9 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
   /**
    * Frame-to-frame luminance differencing on a tiny 80×45 sample. It detects
    * camera shake and exposure jumps without touching the full-resolution
-   * capture path, then locks AE/AF when the scene has been stable long enough.
+   * capture path, then locks focus when the scene has been stable long enough.
+   * Exposure deliberately stays continuous: locking AE without explicit
+   * exposureTime/ISO values is what turned step-3 captures black on Android.
    */
   const startStabilityMonitor = useCallback(() => {
     stopStabilityMonitor();
@@ -960,6 +1031,11 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
         sum += value;
       }
       const mean = sum / luma.length;
+      const lowLight = mean < 0.3;
+      if (lowLight !== liveLowLightRef.current) {
+        liveLowLightRef.current = lowLight;
+        setLiveLowLight(lowLight);
+      }
       const now = performance.now();
       const state = stabilityTrackerRef.current;
 
@@ -1025,6 +1101,25 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
     stabilityMonitorRef.current = window.setTimeout(tick, 40);
   }, [setCameraLock, stopStabilityMonitor]);
 
+  /**
+   * One automatic torch attempt for a genuinely dark rear-camera scene. Waiting
+   * 450 ms lets continuous AE settle first, otherwise the initial dark frames
+   * would trigger the flash even in a well-lit room.
+   */
+  const autoTorchForDarkScene = useCallback(async (stream: MediaStream, facing: 'user' | 'environment') => {
+    if (facing !== 'environment' || !cameraCapabilitiesRef.current?.torch) return;
+    await waitFor(450);
+    const track = stream.getVideoTracks()[0] ?? null;
+    const video = videoRef.current;
+    if (!track || !video || cameraTrackRef.current !== track || track.readyState !== 'live') return;
+    const mean = sampleVideoLuminance(video);
+    if (mean === null || mean >= 0.33) return;
+    const applied = await applyAdvancedTrackConstraints(track, { torch: true });
+    if (applied.includes('torch') && cameraTrackRef.current === track) {
+      setTorchOn(true);
+    }
+  }, []);
+
   const startCamera = async (facing: 'user' | 'environment' = cameraFacingMode) => {
     if (cameraStarting || burstActiveRef.current) return;
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -1058,14 +1153,6 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
         frameRate: { ideal: 30 },
       },
     });
-    // If the examiner answers the permission prompt after our deadline fired,
-    // stop the orphaned tracks immediately so the camera light turns off.
-    void pendingStream.then(
-      (stream) => {
-        if (!startSucceeded) stream.getTracks().forEach((track) => track.stop());
-      },
-      () => {},
-    );
 
     try {
       const stream = await withTimeout(
@@ -1093,8 +1180,20 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
       setCameraActive(true);
       setCameraFacingMode(facing);
       startStabilityMonitor();
+      void autoTorchForDarkScene(stream, facing);
     } catch (error) {
       stopStabilityMonitor();
+      // If the examiner answers a permission prompt after the 12 s deadline,
+      // stop the late track so the camera indicator turns off. This listener
+      // must only be installed on failure: attaching it before the awaiting
+      // flow claims the stream made it stop every freshly granted stream
+      // immediately, leaving a frozen/black 2×2 preview on some devices.
+      void pendingStream.then(
+        (stream) => {
+          if (!startSucceeded) stream.getTracks().forEach((track) => track.stop());
+        },
+        () => {},
+      );
       const video = videoRef.current;
       if (video?.srcObject) {
         const stream = video.srcObject as MediaStream;
@@ -1159,14 +1258,54 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
       setAutoMessage(`جارٍ تحليل ${frames.length} إطارات واستخراج الحدقة والانعكاس...`);
       await waitFor(0);
       const analyses = frames.map((frame) => analyzeOcularFrame(frame));
-      const merged = mergeOcularAnalyses(analyses);
-      const sharpestIndex = analyses.reduce(
-        (bestIndex, current, index) => (
-          current.sharpness > analyses[bestIndex].sharpness ? index : bestIndex
+
+      // Choose the sharpest frame among the adequately exposed ones. Picking by
+      // sharpness alone can select the first frame while AE is still settling
+      // into a dark exposure; the ±0.18 luminance window keeps that frame out.
+      const exposureMeans = analyses.map((item) => item.exposureBefore.mean);
+      const bestMean = Math.max(...exposureMeans);
+      const eligible = analyses
+        .map((_, index) => index)
+        .filter((index) => exposureMeans[index] >= bestMean - 0.18);
+      const pool = eligible.length > 0 ? eligible : analyses.map((_, index) => index);
+      const sharpestIndex = pool.reduce(
+        (bestIndex, index) => (
+          analyses[index].sharpness > analyses[bestIndex].sharpness ? index : bestIndex
         ),
-        0,
+        pool[0],
       );
-      const preview = await canvasToImage(frames[sharpestIndex]);
+
+      // Lift the stored/displayed frame out of underexposure once. The tone
+      // curve is monotonic, so pupil/reflex geometry is unchanged; the JPEG the
+      // record keeps is the same image the examiner reviews in the HUD.
+      const enhancement = enhanceLowLightFrame(frames[sharpestIndex]);
+      const preview = await canvasToImage(enhancement.canvas);
+      setCaptureEnhancement(
+        enhancement.after.mean < 0.26
+          ? 'dark'
+          : enhancement.applied
+            ? 'enhanced'
+            : enhancement.before.isOverexposed
+              ? 'overexposed'
+              : 'none',
+      );
+
+      let merged = mergeOcularAnalyses(analyses);
+      if (enhancement.applied) {
+        const enhancedAnalysis = analyzeOcularFrame(enhancement.canvas);
+        const landmarkCount = (result: OcularFrameAnalysis): number =>
+          Number(Boolean(result.landmarks.OD.pupil))
+          + Number(Boolean(result.landmarks.OS.pupil))
+          + Number(Boolean(result.landmarks.OD.reflex))
+          + Number(Boolean(result.landmarks.OS.reflex));
+        if (landmarkCount(enhancedAnalysis) > landmarkCount(merged)) {
+          merged = {
+            ...enhancedAnalysis,
+            exposureBefore: merged.exposureBefore,
+            exposureEnhanced: true,
+          };
+        }
+      }
 
       stopCamera();
       if (userImage) hadRetakeRef.current = true;
@@ -1188,7 +1327,7 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
       // full-resolution frame straight away, before any quality advisory.
       // The stored record frames the eyes (2:1 band) when both were detected;
       // the Step 3 preview keeps the full frame so HUD coordinates stay exact.
-      void emitCompressedPhoto(cropFrameEyeBand(frames[sharpestIndex]));
+      void emitCompressedPhoto(cropFrameEyeBand(enhancement.canvas));
       commitAnalysisResult(merged, { burstCount: frames.length });
     } catch (error) {
       const message = error instanceof Error
@@ -1217,9 +1356,7 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
       image.onload = () => {
         stopCamera();
         if (userImage) hadRetakeRef.current = true;
-        void cropUploadedEyeBand(image).then((cropped) => {
-          processLoadedImage(cropped ?? image);
-        });
+        void cropUploadedEyeBand(image).then((cropped) => processLoadedImage(cropped ?? image));
       };
       image.src = e.target?.result as string;
     };
@@ -1239,6 +1376,7 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
     setManualStepIndex(0);
     hadRetakeRef.current = false;
     lidWarningShownRef.current = false;
+    setCaptureEnhancement('none');
     setAIQualityFlag(0);
     setHirschbergRecorded(false);
     setMrd1Recorded(false);
@@ -1562,6 +1700,13 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
           )}
         </div>
 
+        {cameraActive && liveLowLight && (
+          <p className="capture-light-warning" role="status">
+            <Zap size={13} aria-hidden="true" />
+            الإضاءة منخفضة — قرّب الطفل من مصدر ضوء أو فعّل الفلاش.
+          </p>
+        )}
+
         <div className="capture-actions">
           <button
             type="button"
@@ -1602,6 +1747,29 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
             )}
           </div>
         </div>
+
+        {!cameraActive && userImage && captureEnhancement !== 'none' && (
+          <p className={`capture-exposure-note is-${captureEnhancement}`} role="status">
+            {captureEnhancement === 'enhanced' && (
+              <>
+                <Sparkles size={13} aria-hidden="true" />
+                حُسّنت إضاءة الصورة محلياً قبل التحليل.
+              </>
+            )}
+            {captureEnhancement === 'dark' && (
+              <>
+                <AlertCircle size={13} aria-hidden="true" />
+                الإضاءة ما زالت منخفضة — أعد التصوير بإضاءة أفضل أو فعّل الفلاش.
+              </>
+            )}
+            {captureEnhancement === 'overexposed' && (
+              <>
+                <AlertCircle size={13} aria-hidden="true" />
+                الإضاءة قوية — تجنّب الضوء المباشر لتقليل انعكاس الحدقة.
+              </>
+            )}
+          </p>
+        )}
 
         {userImage && manualMode && manualStep && (
           <div className="manual-flow" role="status" aria-live="polite">
@@ -1658,6 +1826,33 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
             <span>{autoStatus === 'scanning' ? 'جارٍ تحليل الصورة…' : autoMessage}</span>
           </div>
         ) : null}
+
+        {userImage && analysis && (
+          <div className="ocular-ai-readout" role="status" aria-live="polite">
+            <span className="ocular-ai-readout__title">
+              <Sparkles size={13} aria-hidden="true" />
+              تحليل ذكي محلي
+            </span>
+            {(['OD', 'OS'] as EyeKey[]).map((eye) => {
+              const landmarks = analysis.landmarks[eye];
+              return (
+                <span key={eye} className="ocular-ai-readout__eye">
+                  <strong>{eye}</strong>
+                  <span className={landmarks.pupil ? 'is-ok' : 'is-miss'}>
+                    حدقة {landmarks.pupil ? '✓' : '—'}
+                  </span>
+                  <span className={landmarks.reflex ? 'is-ok' : 'is-miss'}>
+                    انعكاس {landmarks.reflex ? '✓' : '—'}
+                  </span>
+                </span>
+              );
+            })}
+            {((analysis.exposureEnhanced && captureEnhancement !== 'dark' && captureEnhancement !== 'overexposed')
+              || captureEnhancement === 'enhanced') && (
+              <span className="ocular-ai-readout__boost">حُسّنت الإضاءة</span>
+            )}
+          </div>
+        )}
 
         <p className="field-hint mt-2 flex items-start gap-1.5">
           <ShieldCheck size={13} aria-hidden="true" />
