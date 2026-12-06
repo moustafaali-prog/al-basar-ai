@@ -22,6 +22,17 @@ interface PhotoRecord {
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 
 /**
+ * Runtime guard for a value that TypeScript types as `string`.
+ *
+ * Persisted drafts, imported rows and cloud pulls are JSON, so a field can be
+ * missing or carry a non-string value even though its type says otherwise.
+ * Calling `.trim()` on such a value would throw before IndexedDB is reached;
+ * normalising to `''` turns every public operation into a safe no-op.
+ */
+const normalizeKey = (value: unknown): string =>
+  typeof value === 'string' ? value.trim() : '';
+
+/**
  * Opens the photo database and guarantees that the `photos` object store exists.
  *
  * Self-healing: if a database file already exists at the current version but
@@ -74,7 +85,7 @@ const openDatabase = (): Promise<IDBDatabase | null> => {
 
 /** Stores (or replaces) the compressed ocular photo for one child. */
 export async function saveEyePhoto(childId: string, blob: Blob): Promise<boolean> {
-  const key = childId.trim();
+  const key = normalizeKey(childId);
   if (!key || !blob) return false;
   const db = await openDatabase();
   if (!db) return false;
@@ -94,7 +105,7 @@ export async function saveEyePhoto(childId: string, blob: Blob): Promise<boolean
 
 /** Reads the compressed ocular photo for one child (null when missing). */
 export async function getEyePhoto(childId: string): Promise<Blob | null> {
-  const key = childId.trim();
+  const key = normalizeKey(childId);
   if (!key) return null;
   const db = await openDatabase();
   if (!db) return null;
@@ -116,7 +127,7 @@ export async function getEyePhoto(childId: string): Promise<Blob | null> {
 
 /** Removes the stored photo for one child (used when a record is discarded). */
 export async function deleteEyePhoto(childId: string): Promise<void> {
-  const key = childId.trim();
+  const key = normalizeKey(childId);
   if (!key) return;
   const db = await openDatabase();
   if (!db) return;

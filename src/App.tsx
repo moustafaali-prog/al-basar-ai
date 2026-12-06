@@ -1268,6 +1268,8 @@ export default function App() {
     clearScreeningDraft();
     deleteEyePhoto('__active_draft__').catch(() => {});
     setEyePhoto(null);
+    // The saved child's name must not leak into the next participant.
+    setChildName('');
     generateNextId(updated);
     setActiveTab('protocol');
   };
@@ -1298,12 +1300,17 @@ export default function App() {
 
   const draftHydratedRef = useRef(false);
   const liveDraftRef = useRef<ActiveScreeningDraft | null>(null);
+  // The first auto-save pass still sees pre-hydration state. Skipping it
+  // prevents a freshly loaded draft from being overwritten with empty fields.
+  const skipInitialDraftSaveRef = useRef(true);
 
   // Hydrate active screening draft on first mount before user interaction.
   useEffect(() => {
     const draft = loadScreeningDraft();
-    if (!draft) return;
+    // Enable auto-save even when there is no previous draft; otherwise a new
+    // screening session would never be persisted until after a reload.
     draftHydratedRef.current = true;
+    if (!draft) return;
     setChildId(draft.childId ?? '');
     setChildName(draft.childName ?? '');
     setGradeLevel(draft.gradeLevel ?? INITIAL_SESSION_CONTEXT.gradeLevel ?? 1);
@@ -1344,6 +1351,10 @@ export default function App() {
   // Auto-save draft on any screening field change, and persist eye photo.
   useEffect(() => {
     if (!draftHydratedRef.current) return;
+    if (skipInitialDraftSaveRef.current) {
+      skipInitialDraftSaveRef.current = false;
+      return;
+    }
     const activeStep: 1 | 2 | 3 | 4 = activeTab === 'protocol' ? 1 : activeTab === 'acuity' ? 2 : activeTab === 'biometry' ? 3 : 4;
     const draft: ActiveScreeningDraft = {
       version: 1,
@@ -1378,6 +1389,34 @@ export default function App() {
       externalEyeScreened,
       hasDraftPhoto: Boolean(eyePhoto),
     };
+    // An auto-generated Child_ID alone is not user work: after a successful
+    // commit the next participant already has a fresh ID, and saving that as a
+    // draft would resurrect a blank form (and a false "restored" notice).
+    const hasDraftContent =
+      childName.trim() !== '' ||
+      parentalConsent === 1 ||
+      gender !== '' ||
+      wearsGlasses === 0 ||
+      wearsGlasses === 1 ||
+      Object.values(whoPreScreen).some((value) => value !== '') ||
+      Boolean(paperStartedAt || smartStartedAt) ||
+      Boolean(paperOd.trim() || paperOs.trim() || smartOd.trim() || smartOs.trim()) ||
+      activeTab !== 'protocol' ||
+      Boolean(eyePhoto) ||
+      externalEyeScreened ||
+      externalEyeFindings.length > 0 ||
+      externalEyeOther.trim() !== '' ||
+      hirschbergRecorded ||
+      mrd1Recorded ||
+      aiQualityFlag > 0 ||
+      triageOcularFlag > 0 ||
+      asthenopiaScore > 0;
+    if (!hasDraftContent) {
+      liveDraftRef.current = null;
+      clearScreeningDraft();
+      deleteEyePhoto('__active_draft__').catch(() => {});
+      return;
+    }
     liveDraftRef.current = draft;
     saveScreeningDraft(draft);
     if (eyePhoto?.blob) {
@@ -1765,6 +1804,7 @@ export default function App() {
                         setEyePhoto(null);
                         // Reset screening state
                         setChildId('');
+                        setChildName('');
                         setGradeLevel(INITIAL_SESSION_CONTEXT.gradeLevel ?? 1);
                         setAgeYears(defaultAgeForGrade(INITIAL_SESSION_CONTEXT.gradeLevel ?? 1));
                         setGender('');
