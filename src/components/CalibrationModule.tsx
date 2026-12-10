@@ -1,5 +1,5 @@
-import React from 'react';
-import { Ruler, CreditCard, AlertTriangle, CheckCircle2, RotateCcw } from 'lucide-react';
+import React, { useState } from 'react';
+import { Ruler, CreditCard, AlertTriangle, CheckCircle2, RotateCcw, Lock } from 'lucide-react';
 import { CalibrationData } from '../types';
 import { SNELLEN_LADDER } from '../utils/acuityMath';
 
@@ -12,6 +12,15 @@ export const CalibrationModule: React.FC<CalibrationModuleProps> = ({
   calibration,
   onUpdateCalibration,
 }) => {
+  /**
+   * Supervisor PIN lock (local session unlock only). Once a physical calibration
+   * has been saved, the module is locked so an examiner cannot accidentally
+   * drift the optotype scale mid-session.
+   */
+  const SUPERVISOR_PIN = '2026';
+  const [unlocked, setUnlocked] = useState(false);
+  const [pinInput, setPinInput] = useState('');
+  const [pinError, setPinError] = useState('');
   const isCard = calibration.referenceType === 'CARD_85_6';
   const refMM = isCard ? 85.60 : 50.00;
   const testingDistance = calibration.testingDistanceMeters ?? 2.0;
@@ -66,6 +75,65 @@ export const CalibrationModule: React.FC<CalibrationModuleProps> = ({
       isCalibrated: false,
     });
   };
+
+  if (calibration.isCalibrated && !unlocked) {
+    return (
+      <section className="admin-card">
+        <div className="card-head">
+          <div>
+            <h2 className="card-head__title">
+              <Lock size={19} aria-hidden="true" />
+              ضبط الشاشة مقفول
+            </h2>
+            <p className="card-head__sub">
+              تم حفظ ضبط مادي لهذا الجهاز. أدخل رمز PIN الخاص بالمشرف لفتح الضبط لهذه الجلسة.
+            </p>
+          </div>
+          <span className="pill pill--pass">
+            <CheckCircle2 size={14} aria-hidden="true" />
+            تم حفظ الضبط محلياً
+          </span>
+        </div>
+        <form
+          className="flex flex-wrap items-end gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (pinInput.trim() === SUPERVISOR_PIN) {
+              setUnlocked(true);
+              setPinError('');
+            } else {
+              setPinError('رمز PIN غير صحيح.');
+            }
+            setPinInput('');
+          }}
+        >
+          <div>
+            <label htmlFor="calibration-pin" className="block mb-2 font-semibold">رمز PIN للمشرف</label>
+            <input
+              id="calibration-pin"
+              type="password"
+              inputMode="numeric"
+              autoComplete="off"
+              value={pinInput}
+              onChange={(event) => setPinInput(event.target.value)}
+              className="m3-input m3-input--mono"
+              placeholder="••••"
+            />
+          </div>
+          <button type="submit" className="m3-btn m3-btn--primary">
+            <Lock size={16} aria-hidden="true" />
+            فتح الضبط لهذه الجلسة
+          </button>
+        </form>
+        {pinError && (
+          <div className="ocular-status is-warn mt-3" role="alert">
+            <AlertTriangle size={16} aria-hidden="true" />
+            <span>{pinError}</span>
+          </div>
+        )}
+      </section>
+    );
+  }
 
   return (
     <section className="admin-card">

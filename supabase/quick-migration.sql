@@ -49,6 +49,16 @@ begin
 
   alter table public.student_screening_records
     add column if not exists child_name text,
+    add column if not exists consent_flash_photo integer,
+    add column if not exists paper_untestable_flag integer,
+    add column if not exists paper_untestable_reason integer,
+    add column if not exists snellen6m_refer_6_9_5 integer,
+    add column if not exists smart_acuity_refer_6_12 integer,
+    add column if not exists smart_acuity_refer_6_9_5 integer,
+    add column if not exists smart_untestable_flag integer,
+    add column if not exists smart_untestable_reason integer,
+    add column if not exists al_basar_composite_refer_6_12 integer,
+    add column if not exists actual_referral_issued integer,
     add column if not exists external_eye_findings jsonb default '[]'::jsonb,
     add column if not exists eye_photo_url text,
     add column if not exists owner_id uuid default auth.uid(),

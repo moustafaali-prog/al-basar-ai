@@ -1,12 +1,14 @@
 import React, { lazy, Suspense, useEffect, useState } from 'react';
 import {
   AlertCircle,
+  Camera,
   CheckCircle2,
   Clock,
   Eye,
   Play,
   QrCode,
   RefreshCw,
+  ShieldCheck,
   Square,
   UserCheck,
 } from 'lucide-react';
@@ -25,8 +27,9 @@ const QRScannerModal = lazy(() =>
 interface RegistrationProps {
   childId: string;
   setChildId: (id: string) => void;
-  childName: string;
-  setChildName: (name: string) => void;
+  /** IRB Option A: child name is not collected; the code is the only identifier. */
+  consentFlashPhoto: 0 | 1;
+  setConsentFlashPhoto: (value: 0 | 1) => void;
   examinerId: string;
   setExaminerId: (id: string) => void;
   parentalConsent: number;
@@ -212,8 +215,8 @@ const PaperAcuityGrid: React.FC<PaperAcuityGridProps> = ({ label, value, onChang
 export const RegistrationAndPaperStation: React.FC<RegistrationProps> = ({
   childId,
   setChildId,
-  childName,
-  setChildName,
+  consentFlashPhoto,
+  setConsentFlashPhoto,
   examinerId,
   setExaminerId,
   parentalConsent,
@@ -565,7 +568,16 @@ export const RegistrationAndPaperStation: React.FC<RegistrationProps> = ({
 
           <div className="space-y-5">
             <div>
-              <label className="block mb-2 font-semibold">رقم/كود التلميذ</label>
+              <label htmlFor="child-id" className="mb-2 flex items-center gap-2 font-semibold">
+                رقم/كود التلميذ
+                <span
+                  className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-bold text-emerald-800"
+                  title="لا يُجمع اسم التلميذ؛ يُستخدم الكود فقط"
+                >
+                  <ShieldCheck size={13} aria-hidden="true" />
+                  بالكود فقط
+                </span>
+              </label>
               <div className="flex gap-2">
                 <input id="child-id" type="text" value={childId} onChange={e=>setChildId(e.target.value)} className="m3-input m3-input--mono flex-1 text-lg" placeholder="BAB-101" />
                 <button type="button" onClick={onGenerateNextId} className="m3-btn m3-btn--outline">
@@ -577,11 +589,26 @@ export const RegistrationAndPaperStation: React.FC<RegistrationProps> = ({
                   مسح QR
                 </button>
               </div>
-            </div>
-
-            <div>
-              <label className="block mb-2 font-semibold">اسم التلميذ</label>
-              <input type="text" value={childName} onChange={e=>setChildName(e.target.value)} className="m3-input text-lg" placeholder="أدخل اسم التلميذ الكامل" />
+              <div className="mt-3">
+                <label className="flex items-start gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    className="mt-1 h-4 w-4"
+                    checked={consentFlashPhoto === 1}
+                    disabled={parentalConsent !== 1}
+                    onChange={(e) => setConsentFlashPhoto(e.target.checked ? 1 : 0)}
+                  />
+                  <span>
+                    <span className="flex items-center gap-1 font-semibold">
+                      <Camera size={14} aria-hidden="true" />
+                      موافقة على صورة العين بالفلاش (Consent_Flash_Photo)
+                    </span>
+                    <span className="block text-xs text-slate-500">
+                      عند الإلغاء تُتخطى كاميرا الخطوة 3 وتُحفظ قياسات الانعكاس القرني وMRD₁ كـ«غير متاحة»، وتبقى قوائم فحص العين الخارجي والإجهاد البصري.
+                    </span>
+                  </span>
+                </label>
+              </div>
             </div>
 
             <div>

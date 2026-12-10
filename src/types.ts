@@ -67,6 +67,12 @@ export interface StudentScreeningRecord {
   Smart_Started_At?: string;
   Smart_Completed_At?: string;
   Parental_Consent: number; // 1 = Yes, 0 = No
+  /**
+   * IRB Option A: explicit consent for the local flash/eye photo. `1` only when
+   * the guardian consented and the examiner opted in; `0` skips camera capture
+   * in Step 3 and stores `null` for the computer-vision ocular measurements.
+   */
+  Consent_Flash_Photo?: 0 | 1;
   Child_Assent?: 'YES' | 'NO';
   Examination_Date: string; // ISO string
   School_Name: string;
@@ -83,43 +89,68 @@ export interface StudentScreeningRecord {
 
   // Station 1: Paper Wall Chart (6m)
   Paper_Snellen_OD: string;
-  Paper_LogMAR_OD: number;
+  Paper_LogMAR_OD: number | null;
   Paper_Snellen_OS: string;
-  Paper_LogMAR_OS: number;
+  Paper_LogMAR_OS: number | null;
   /** Worse-seeing eye = Math.max(OD, OS) for valid numeric LogMAR; primary unit of analysis (Murdoch et al.). */
-  Paper_LogMAR_Worse?: number;
+  Paper_LogMAR_Worse?: number | null;
   Paper_Time_Sec: number;
   /** Binary referral at the WHO (2025) 6/12 cutoff: LogMAR >= 0.30. Code 88 (untestable) always = 1. */
   Paper_Referral: number; // 0 = below the configured threshold, 1 = at/above it
+  /** Snellen 6m acuity referral at the 6/9.5 (LogMAR >= 0.20) tier, or untestable. */
+  Snellen6m_Refer_6_9_5?: number;
+  /** Paper station recorded the WHO untestable code (88) for either eye. */
+  Paper_Untestable_Flag?: number;
+  /** Why the paper station could not be tested: 0 = not applicable, 1 = child cooperation, 2 = technical failure. */
+  Paper_Untestable_Reason?: number;
 
   // Station 2: Smart Mobile Screening (2m)
   Smart_Snellen_OD: string;
   Smart_Acuity_OD_Below_Test_Range?: boolean;
-  Smart_LogMAR_OD: number;
+  Smart_LogMAR_OD: number | null;
   Smart_Snellen_OS: string;
   Smart_Acuity_OS_Below_Test_Range?: boolean;
-  Smart_LogMAR_OS: number;
+  Smart_LogMAR_OS: number | null;
   /** Worse-seeing eye = Math.max(OD, OS) for valid numeric LogMAR; primary unit of analysis (Murdoch et al.). */
-  Smart_LogMAR_Worse?: number;
-  Smart_IOD_LogMAR: number; // Inter-ocular difference
+  Smart_LogMAR_Worse?: number | null;
+  Smart_IOD_LogMAR: number | null; // Inter-ocular difference (null when either eye is untestable/invalid)
   Smart_Time_Sec: number;
+  /** Smart acuity referral at the 6/12 tier (worse eye LogMAR >= 0.30 or untestable). */
+  Smart_Acuity_Refer_6_12?: number;
+  /** Smart acuity referral at the 6/9.5 tier (worse eye LogMAR >= 0.20 or untestable). */
+  Smart_Acuity_Refer_6_9_5?: number;
+  /** Smart station recorded the WHO untestable code (88) for either eye. */
+  Smart_Untestable_Flag?: number;
+  /** Why the smart station could not be tested: 0 = not applicable, 1 = child cooperation, 2 = technical failure. */
+  Smart_Untestable_Reason?: number;
 
   // Station 2-B: Ocular Biometry & Hirschberg
   /** Net inter-ocular reflex asymmetry in mm (i.e., difference between the two corneal reflex positions,
-   *  documented after the fixed 0.5 mm Angle-Kappa adjustment). Not a single-eye decentration value. */
-  Hirschberg_Asym_mm: number;
+   *  documented after the fixed 0.5 mm Angle-Kappa adjustment). Not a single-eye decentration value.
+   *  `null` when flash-photo consent was refused or no valid measurement exists. */
+  Hirschberg_Asym_mm: number | null;
   /** Hirschberg_Asym_mm * 15 (approx. 15 prism diopters per mm); referral at >= 15Δ or MRD1_Min_mm < 2.5. */
-  Hirschberg_Prism_Diopters: number;
-  MRD1_Min_mm: number; // Margin reflex distance
+  Hirschberg_Prism_Diopters: number | null;
+  MRD1_Min_mm: number | null; // Margin reflex distance
   Triage_Ocular_Flag: number; // 0 = no coded model flag, 1 = Hirschberg flag, 2 = MRD1 flag, 3 = both
   /** Capture provenance of the AI biometry reading: 1 = Auto, 2 = Retake, 3 = Manual Tap Fallback. */
   AI_Quality_Flag?: number;
+  /** 0 = camera skipped (no flash-photo consent); otherwise mirrors AI_Quality_Flag. */
+  CV_Capture_Method?: number;
 
   // Asthenopia Checklist Score (0 to 5)
   Asthenopia_Score: number;
 
   // Final Clinical Decision Support
   Final_Triage_Referral: number; // 0 = no coded model referral flag, 1 = model referral flag
+  /**
+   * Composite model referral at the 6/12 tier, computed from the **smart**
+   * acuity + ocular biometry + external-eye red flags + WHO pre-screen only.
+   * The paper station never enters this flag.
+   */
+  AlBasar_Composite_Refer_6_12?: number;
+  /** Operational referral actually issued = Paper_Referral OR AlBasar_Composite_Refer_6_12. */
+  Actual_Referral_Issued?: number;
   /** Model category only. Legacy time-based values remain readable for existing records. */
   Referral_Urgency: 'MODEL_NO_FLAG' | 'MODEL_REVIEW' | 'MODEL_PRIORITY' | 'ROUTINE' | 'PHCC_2WEEKS' | 'URGENT_48H';
   Referral_PHCC: string;
@@ -138,7 +169,7 @@ export interface StudentScreeningRecord {
   Gold_Standard_Date?: string;
   Gold_Standard_Criteria?: string;
   Gold_Standard_Masked?: 'YES' | 'NO' | 'UNKNOWN';
-  /** URL to compressed eye photo stored in Supabase Storage; not part of SPSS export. */
+  /** Legacy field: IRB Option A no longer stores eye photos in Supabase (always null on write). */
   Eye_Photo_URL?: string;
 }
 

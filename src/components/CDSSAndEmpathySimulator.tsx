@@ -13,6 +13,7 @@ import {
 import {
   UNTTESTABLE_LOGMAR,
   classifyClinicalDecision,
+  isValidLogmar,
   snellenToLogmar,
 } from '../utils/acuityMath';
 import { WHOPreScreenDraft } from '../types';
@@ -47,6 +48,8 @@ interface CDSSProps {
   whoPreScreen: WHOPreScreenDraft;
   /** Compressed diagnostic-clarity photo of the eyes (data URL), when captured. */
   eyePhotoDataUrl?: string;
+  /** IRB Option A: `0` = flash-photo consent refused (camera skipped, biometry null). */
+  consentFlashPhoto?: 0 | 1;
   onCommitRecord: () => void;
   onProceedToDatabase: () => void;
 }
@@ -73,7 +76,7 @@ const NURSING_INSTRUCTIONS: Record<VerdictTone, string[]> = {
     'سجّل موعد المراجعة في متابعة السجل.',
   ],
   urgent: [
-    'أبلغ ولي الأمر بحاجة الطفل إلى مراجعة الطبيب خلال 48 ساعة.',
+    'أبلغ ولي الأمر أن الحالة أُعطيت أولوية عاجلة (48 ساعة — مقترح محلي) لمراجعة طبيب العيون.',
     'تأكد من وجود مرافق ووسيلة نقل مناسبة.',
     'سلّم بطاقة ولي الأمر ورقم المركز الصحي أو المستشفى.',
     'أبلغ مشرف الصحة المدرسية بالحالة قبل نهاية اليوم.',
@@ -96,8 +99,8 @@ const VERDICT_COPY: Record<VerdictTone, { title: string; subtitle: string; icon:
     icon: AlertTriangle,
   },
   urgent: {
-    title: 'إحالة عاجلة',
-    subtitle: 'مراجعة الطبيب خلال 48 ساعة',
+    title: 'أولوية عاجلة',
+    subtitle: 'أولوية عاجلة (48 ساعة — مقترح محلي) لمراجعة طبيب العيون',
     icon: AlertOctagon,
   },
   pending: {
@@ -111,7 +114,7 @@ const VERDICT_COPY: Record<VerdictTone, { title: string; subtitle: string; icon:
 const VERDICT_TIMEFRAME: Record<VerdictTone, string> = {
   pass: 'فحص أولي سليم — لا توجد إحالة مطلوبة',
   warn: 'مراجعة خلال أسبوعين',
-  urgent: 'إحالة عاجلة خلال 48 ساعة',
+  urgent: 'أولوية عاجلة (48 ساعة — مقترح محلي)',
   pending: 'النتيجة غير مكتملة بعد',
 };
 
@@ -159,6 +162,7 @@ export const CDSSAndEmpathySimulator: React.FC<CDSSProps> = ({
   externalEyeFindings,
   whoPreScreen,
   eyePhotoDataUrl,
+  consentFlashPhoto = 1,
   onCommitRecord,
   onProceedToDatabase,
 }) => {
@@ -171,9 +175,13 @@ export const CDSSAndEmpathySimulator: React.FC<CDSSProps> = ({
   const activeOs = smartOs.trim() || 'غير مفحوص';
 
   const isBiometryComplete = hirschbergRecorded && mrd1Recorded;
+  /** With flash-photo consent refused, missing biometry is expected and must not block the record. */
+  const biometrySatisfied = consentFlashPhoto === 0 || isBiometryComplete;
+  const effectiveHirschberg = consentFlashPhoto === 0 ? null : hirschbergMM;
+  const effectiveMrd1 = consentFlashPhoto === 0 ? null : mrd1MM;
 
-  const decision = isSmartAcuityComplete && isBiometryComplete
-    ? classifyClinicalDecision(smartOd, smartOs, hirschbergMM, mrd1MM, asthenopiaScore, {
+  const decision = isSmartAcuityComplete && biometrySatisfied
+    ? classifyClinicalDecision(smartOd, smartOs, effectiveHirschberg, effectiveMrd1, asthenopiaScore, {
         paperOd,
         paperOs,
         externalEyeFindings,
@@ -196,21 +204,30 @@ export const CDSSAndEmpathySimulator: React.FC<CDSSProps> = ({
   const verdict = VERDICT_COPY[tone];
   const VerdictIcon = verdict.icon;
 
-  const odLog = snellenToLogmar(smartOd) ?? 0;
-  const osLog = snellenToLogmar(smartOs) ?? 0;
-  const paperOdLog = snellenToLogmar(paperOd) ?? 0;
-  const paperOsLog = snellenToLogmar(paperOs) ?? 0;
-  const worstLog = isSmartAcuityComplete
-    ? Math.max(odLog, osLog, paperOdLog, paperOsLog)
+  const odLog = snellenToLogmar(smartOd) ?? null;
+  const osLog = snellenToLogmar(smartOs) ?? null;
+  const paperOdLog = snellenToLogmar(paperOd) ?? null;
+  const paperOsLog = snellenToLogmar(paperOs) ?? null;
+  const validLogs = [odLog, osLog, paperOdLog, paperOsLog].filter(
+    (value): value is number => isValidLogmar(value),
+  );
+  const worstLog = isSmartAcuityComplete && validLogs.length > 0
+    ? Math.max(...validLogs)
     : 0;
   const untestable = [smartOd, smartOs, paperOd, paperOs]
     .some((label) => snellenToLogmar(label) === UNTTESTABLE_LOGMAR);
+  const smartWorstLog = isValidLogmar(odLog) && isValidLogmar(osLog)
+    ? Math.max(odLog, osLog)
+    : null;
+  const paperWorstLog = isValidLogmar(paperOdLog) && isValidLogmar(paperOsLog)
+    ? Math.max(paperOdLog, paperOsLog)
+    : null;
   const worstSnellen = untestable
     ? 'غير قابل للقياس الميداني'
     : isSmartAcuityComplete
-      ? (Math.max(odLog, osLog) >= Math.max(paperOdLog, paperOsLog)
-          ? (odLog >= osLog ? smartOd : smartOs)
-          : (paperOdLog >= paperOsLog ? paperOd : paperOs))
+      ? (smartWorstLog !== null && (paperWorstLog === null || smartWorstLog >= paperWorstLog)
+          ? (isValidLogmar(odLog) && isValidLogmar(osLog) && odLog >= osLog ? smartOd : smartOs)
+          : (paperWorstLog !== null && isValidLogmar(paperOdLog) && isValidLogmar(paperOsLog) && paperOdLog >= paperOsLog ? paperOd : paperOs))
       : 'بانتظار القياس';
 
   const drawBlackboard = useCallback(() => {
@@ -313,17 +330,17 @@ export const CDSSAndEmpathySimulator: React.FC<CDSSProps> = ({
   };
 
   const recordCode = childId.trim() || 'BAB-###';
-  const canCommit = Boolean(paperOd && paperOs && isSmartAcuityComplete && isBiometryComplete);
+  const canCommit = Boolean(paperOd && paperOs && isSmartAcuityComplete && biometrySatisfied);
   const missingRequirements = [
     !paperOd || !paperOs ? 'نتيجة الفحص الورقي للعينين' : '',
     !isSmartAcuityComplete ? 'الفحص الرقمي للعينين' : '',
-    !isBiometryComplete ? 'توثيق قياسات العين' : '',
+    !biometrySatisfied ? 'توثيق قياسات العين' : '',
   ].filter(Boolean);
 
   const bannerTitle = tone === 'pass'
     ? 'اجتياز — بصر سليم'
     : tone === 'urgent'
-      ? 'إحالة عاجلة — مراجعة خلال 48 ساعة'
+      ? 'أولوية عاجلة (48 ساعة — مقترح محلي)'
       : tone === 'warn'
         ? 'إحالة — مراجعة المركز الصحي'
         : 'النتيجة غير مكتملة';
@@ -395,7 +412,7 @@ export const CDSSAndEmpathySimulator: React.FC<CDSSProps> = ({
             />
           </div>
           <p className="who-tips">
-            نصائح WHO 2025 للرعاية البصرية: 90 دقيقة في الهواء الطلق يومياً · قاعدة 20-20-20 للراحة البصرية
+            نصائح الرعاية البصرية: 90 دقيقة في الهواء الطلق يومياً (WHO 2025) · قاعدة 20-20-20 للراحة البصرية (توصية عامة)
           </p>
         </div>
       </section>

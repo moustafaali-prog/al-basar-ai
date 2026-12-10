@@ -46,8 +46,8 @@ interface OutcomeOption {
 const OUTCOME_OPTIONS: OutcomeOption[] = [
   {
     value: 'MODEL_PRIORITY',
-    label: 'إحالة عاجلة — طبيب عيون خلال 48 ساعة',
-    shortLabel: 'إحالة خلال 48 ساعة',
+    label: 'أولوية عاجلة (48 ساعة — مقترح محلي)',
+    shortLabel: 'أولوية عاجلة (48 ساعة)',
     tone: 'urgent',
   },
   {

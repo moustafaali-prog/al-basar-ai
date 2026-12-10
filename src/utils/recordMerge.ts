@@ -12,6 +12,11 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
+/** Clinical numbers may legitimately be `null`/absent (untestable / photo consent refused), but never strings or objects. */
+function isNullableFiniteNumber(value: unknown): boolean {
+  return value === undefined || value === null || isFiniteNumber(value);
+}
+
 function isValidRecord(value: unknown): value is StudentScreeningRecord {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const record = value as Partial<StudentScreeningRecord>;
@@ -25,14 +30,22 @@ function isValidRecord(value: unknown): value is StudentScreeningRecord {
 
   const requiredNumbers: (keyof StudentScreeningRecord)[] = [
     'Parental_Consent', 'Grade_Level', 'Age_Years', 'Wears_Glasses',
-    'Paper_LogMAR_OD', 'Paper_LogMAR_OS', 'Paper_Time_Sec', 'Paper_Referral',
-    'Smart_LogMAR_OD', 'Smart_LogMAR_OS', 'Smart_IOD_LogMAR', 'Smart_Time_Sec',
-    'Hirschberg_Asym_mm', 'Hirschberg_Prism_Diopters', 'MRD1_Min_mm',
+    'Paper_Time_Sec', 'Paper_Referral', 'Smart_Time_Sec',
     'Triage_Ocular_Flag', 'Asthenopia_Score', 'Final_Triage_Referral', 'FollowUp_Status',
   ];
   if (requiredNumbers.some((key) => !isFiniteNumber(record[key]))) return false;
 
+  // Clinical measurements may be null (World Health Organization code 88 / photo
+  // consent refused) but must never be text or an object.
+  const clinicalNumbers: (keyof StudentScreeningRecord)[] = [
+    'Paper_LogMAR_OD', 'Paper_LogMAR_OS', 'Paper_LogMAR_Worse',
+    'Smart_LogMAR_OD', 'Smart_LogMAR_OS', 'Smart_LogMAR_Worse', 'Smart_IOD_LogMAR',
+    'Hirschberg_Asym_mm', 'Hirschberg_Prism_Diopters', 'MRD1_Min_mm',
+  ];
+  if (clinicalNumbers.some((key) => !isNullableFiniteNumber(record[key]))) return false;
+
   if (record.Gold_Standard_Confirmed !== undefined && ![0, 1, 99].includes(Number(record.Gold_Standard_Confirmed))) return false;
+  if (record.Consent_Flash_Photo !== undefined && ![0, 1].includes(Number(record.Consent_Flash_Photo))) return false;
   return true;
 }
 

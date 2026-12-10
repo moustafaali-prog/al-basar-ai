@@ -8,6 +8,13 @@
  * visual audit HUD in `OcularBiometryStation.tsx`.
  */
 
+/**
+ * Version stamp of the local classical CV engine. The study protocol pins this
+ * value so an exported dataset can always be traced to the exact algorithm that
+ * produced the Hirschberg / MRD₁ estimates.
+ */
+export const CV_ENGINE_VERSION = 'ocularImageAnalysis-v5.2-classical';
+
 /* ------------------------------------------------------------------ *
  * Canonical geometry
  * ------------------------------------------------------------------ */

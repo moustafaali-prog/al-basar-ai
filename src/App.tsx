@@ -35,10 +35,14 @@ import {
   WHOPreScreenResponses,
 } from './types';
 import {
-  LOGMAR_MAP,
-  REFERRAL_LOGMAR_CUTOFF,
-  UNTTESTABLE_LOGMAR,
   classifyClinicalDecision,
+  isValidLogmar,
+  isUntestableLogmar,
+  paperReferral6_12,
+  smartAcuityRefer6_12,
+  smartAcuityRefer6_9_5,
+  snellen6mRefer6_9_5,
+  snellenToLogmar,
   worseEyeLogMAR,
 } from './utils/acuityMath';
 import {
@@ -302,7 +306,11 @@ export default function App() {
 
   // Student Demographics & Protocol State
   const [childId, setChildId] = useState('');
-  const [childName, setChildName] = useState('');
+  /**
+   * IRB Option A: the child name is intentionally not collected or stored.
+   * The record is keyed by the pseudonymous `Child_ID` only.
+   */
+  const [consentFlashPhoto, setConsentFlashPhoto] = useState<0 | 1>(1);
   const [examinerId, setExaminerId] = useState(INITIAL_SESSION_CONTEXT.examinerId);
   const [parentalConsent, setParentalConsent] = useState<number>(0);
   const [schoolName, setSchoolName] = useState(INITIAL_SESSION_CONTEXT.schoolName);
@@ -737,46 +745,10 @@ export default function App() {
       const droppedColumns = new Set<string>();
       let lastError = '';
 
-      // Hoist heavy modules once per sync run to avoid repeated dynamic imports inside the loop
-      const { compressImageToBlob, photoFileName } = await import('./utils/imageCompress');
-
+      // IRB Option A: the eye photo is never uploaded to `screening-photos` and
+      // `eye_photo_url` is always written as null. The blob stays local/in-RAM.
       for (const rec of pending) {
-        /**
-         * Photo handling: the compressed JPEG stays in IndexedDB (keyed by
-         * Child_ID) so localStorage never grows. It is uploaded to the
-         * **private** `screening-photos` bucket under `{auth.uid()}/…`, and
-         * only the storage *object path* is persisted in `eye_photo_url`.
-         * Every read resolves that path into a short-lived signed URL.
-         */
-        const storedPhoto = (rec.Eye_Photo_URL ?? '').trim();
-        const isUnuploaded = !storedPhoto || storedPhoto.startsWith('data:');
-        const isLegacyPublicUrl = storedPhoto.startsWith('http');
-        if (isUnuploaded || isLegacyPublicUrl) {
-          try {
-            let blob = await getEyePhoto(rec.Child_ID);
-            if (!blob && storedPhoto.startsWith('data:')) {
-              blob = await compressImageToBlob(storedPhoto, 1024, 0.85);
-            }
-
-            if (blob) {
-              const path = photoFileName(cloudUser.id, rec.Child_ID);
-              const { error: upErr } = await client.storage
-                .from('screening-photos')
-                .upload(path, blob, { upsert: true, contentType: 'image/jpeg' });
-              if (!upErr) {
-                // Store the PATH, never a public URL — the bucket is private.
-                rec.Eye_Photo_URL = path;
-              } else {
-                console.warn('Photo upload failed', upErr);
-              }
-            }
-          } catch (e) {
-            console.warn('Photo compress/upload skipped', e);
-          }
-        }
-
         try {
-          // Always attribute the row to the currently signed-in examiner.
           // This prevents stale local Owner_ID values from breaking RLS.
           rec.Owner_ID = cloudUser.id;
           const diag = await upsertScreeningRecord(rec, cloudUser.id);
@@ -1128,26 +1100,38 @@ export default function App() {
       return;
     }
 
-    if (!hirschbergRecorded || !mrd1Recorded) {
+    if (consentFlashPhoto === 1 && (!hirschbergRecorded || !mrd1Recorded)) {
       notify('أكمل قياسي المنعكس القرني وMRD₁ أو أكّد إدخال كل قيمة من قياس فعلي قبل حفظ السجل.', 'error');
       setActiveTab('biometry');
       return;
     }
 
-    const odLog = LOGMAR_MAP[smartOd] ?? 0;
-    const osLog = LOGMAR_MAP[smartOs] ?? 0;
-    const pLogOd = LOGMAR_MAP[paperOd] ?? 0;
-    const pLogOs = LOGMAR_MAP[paperOs] ?? 0;
+    const odLog = snellenToLogmar(smartOd);
+    const osLog = snellenToLogmar(smartOs);
+    const pLogOd = snellenToLogmar(paperOd);
+    const pLogOs = snellenToLogmar(paperOs);
 
-    const iod = Math.abs(odLog - osLog);
-    // WHO (2025) binary referral cutoff: 6/12 => LogMAR >= 0.30 (code 88 always refers).
-    const paperRef = Math.max(pLogOd, pLogOs) >= REFERRAL_LOGMAR_CUTOFF ? 1 : 0;
+    const round2 = (value: number | null | undefined): number | null =>
+      typeof value === 'number' && Number.isFinite(value) ? +value.toFixed(2) : null;
+
+    // Inter-ocular difference is undefined when either eye is untestable/invalid.
+    const iod = isValidLogmar(odLog) && isValidLogmar(osLog)
+      ? round2(Math.abs(odLog - osLog))
+      : null;
+
+    // Paper (6 m) referral is completely independent of the smart composite.
+    const paperRef = paperReferral6_12(paperOd, paperOs);
+    const paperUntestable = isUntestableLogmar(pLogOd) || isUntestableLogmar(pLogOs);
+    const smartUntestable = isUntestableLogmar(odLog) || isUntestableLogmar(osLog);
+    const untestableReason = whoPreScreen.childAssent === 'NO' ? 1 : 2;
+
+    const consentRefusedPhoto = consentFlashPhoto === 0;
 
     const decision = classifyClinicalDecision(
       smartOd,
       smartOs,
-      hirschbergMM,
-      mrd1MM,
+      consentRefusedPhoto ? null : hirschbergMM,
+      consentRefusedPhoto ? null : mrd1MM,
       asthenopiaScore,
       {
         paperOd,
@@ -1161,15 +1145,18 @@ export default function App() {
       },
     );
 
-    // WHO (2025) untestable-child rule: code 88 in any station forces the final referral flag.
-    const untestableRecorded =
-      pLogOd === UNTTESTABLE_LOGMAR || pLogOs === UNTTESTABLE_LOGMAR ||
-      odLog === UNTTESTABLE_LOGMAR || osLog === UNTTESTABLE_LOGMAR;
-    const finalTriageReferral = decision.referralCode === 1 || untestableRecorded ? 1 : 0;
+    // Decoupled decision: the composite flag is smart + ocular + external +
+    // pre-screen only; the operational referral ORs in the independent paper flag.
+    const compositeRefer = decision.referralCode === 1 ? 1 : 0;
+    const actualReferral = paperRef === 1 || compositeRefer === 1 ? 1 : 0;
     const referralUrgency =
-      untestableRecorded && decision.urgency === 'MODEL_NO_FLAG'
-        ? 'MODEL_PRIORITY' as const
+      decision.urgency === 'MODEL_NO_FLAG' && paperRef === 1
+        ? 'MODEL_REVIEW' as const
         : decision.urgency;
+
+    // `CV_Capture_Method`: 0 = camera skipped (no flash-photo consent),
+    // otherwise mirrors the AI capture provenance (1 auto, 2 retake, 3 manual).
+    const cvCaptureMethod = consentRefusedPhoto ? 0 : (aiQualityFlag || 3);
 
     const whoPreScreenComplete = Object.values(whoPreScreen).every((value) => value !== '');
     const whoPreScreenResponses = whoPreScreenComplete
@@ -1178,7 +1165,7 @@ export default function App() {
 
     const newRecord: StudentScreeningRecord = {
       Child_ID: childId.trim() || 'BAB-Unknown',
-      Child_Name: childName.trim() || undefined,
+      // IRB Option A: no child name is ever written to the record.
       Examiner_ID: examinerId.trim(),
       Examiner_Full_Name: examinerProfile?.fullName?.trim() || examinerId.trim(),
       Device_ID: examinerProfile?.deviceId?.trim() || getOrCreateDeviceId(),
@@ -1190,6 +1177,7 @@ export default function App() {
       Smart_Started_At: smartStartedAt,
       Smart_Completed_At: smartCompletedAt,
       Parental_Consent: parentalConsent,
+      Consent_Flash_Photo: consentFlashPhoto,
       Child_Assent: whoPreScreen.childAssent === 'YES' ? 'YES' : whoPreScreen.childAssent === 'NO' ? 'NO' : undefined,
       Examination_Date: new Date().toISOString(),
       School_Name: schoolName,
@@ -1217,28 +1205,38 @@ export default function App() {
       },
       Crossover_Sequence: crossoverSequence,
       Paper_Snellen_OD: paperOd,
-      Paper_LogMAR_OD: +pLogOd.toFixed(2),
+      Paper_LogMAR_OD: round2(pLogOd),
       Paper_Snellen_OS: paperOs,
-      Paper_LogMAR_OS: +pLogOs.toFixed(2),
-      Paper_LogMAR_Worse: +worseEyeLogMAR(pLogOd, pLogOs).toFixed(2),
+      Paper_LogMAR_OS: round2(pLogOs),
+      Paper_LogMAR_Worse: round2(worseEyeLogMAR(pLogOd, pLogOs)),
       Paper_Time_Sec: paperTimeSec,
       Paper_Referral: paperRef,
+      Paper_Untestable_Flag: paperUntestable ? 1 : 0,
+      Paper_Untestable_Reason: paperUntestable ? untestableReason : 0,
+      Snellen6m_Refer_6_9_5: snellen6mRefer6_9_5(paperOd, paperOs),
       Smart_Snellen_OD: smartOd,
       Smart_Acuity_OD_Below_Test_Range: smartOd === 'أقل من 6/60',
-      Smart_LogMAR_OD: +odLog.toFixed(2),
+      Smart_LogMAR_OD: round2(odLog),
       Smart_Snellen_OS: smartOs,
       Smart_Acuity_OS_Below_Test_Range: smartOs === 'أقل من 6/60',
-      Smart_LogMAR_OS: +osLog.toFixed(2),
-      Smart_LogMAR_Worse: +worseEyeLogMAR(odLog, osLog).toFixed(2),
-      Smart_IOD_LogMAR: +iod.toFixed(2),
+      Smart_LogMAR_OS: round2(osLog),
+      Smart_LogMAR_Worse: round2(worseEyeLogMAR(odLog, osLog)),
+      Smart_IOD_LogMAR: iod,
       Smart_Time_Sec: smartTimeSec,
-      Hirschberg_Asym_mm: +hirschbergMM.toFixed(2),
-      Hirschberg_Prism_Diopters: Math.round(hirschbergMM * 15),
-      MRD1_Min_mm: +mrd1MM.toFixed(2),
-      Triage_Ocular_Flag: triageOcularFlag,
-      AI_Quality_Flag: aiQualityFlag || 3,
+      Smart_Acuity_Refer_6_12: smartAcuityRefer6_12(smartOd, smartOs),
+      Smart_Acuity_Refer_6_9_5: smartAcuityRefer6_9_5(smartOd, smartOs),
+      Smart_Untestable_Flag: smartUntestable ? 1 : 0,
+      Smart_Untestable_Reason: smartUntestable ? untestableReason : 0,
+      Hirschberg_Asym_mm: consentRefusedPhoto ? null : round2(hirschbergMM),
+      Hirschberg_Prism_Diopters: consentRefusedPhoto ? null : Math.round(hirschbergMM * 15),
+      MRD1_Min_mm: consentRefusedPhoto ? null : round2(mrd1MM),
+      Triage_Ocular_Flag: consentRefusedPhoto ? 0 : triageOcularFlag,
+      AI_Quality_Flag: consentRefusedPhoto ? 0 : (aiQualityFlag || 3),
+      CV_Capture_Method: cvCaptureMethod,
       Asthenopia_Score: asthenopiaScore,
-      Final_Triage_Referral: finalTriageReferral,
+      Final_Triage_Referral: actualReferral,
+      AlBasar_Composite_Refer_6_12: compositeRefer,
+      Actual_Referral_Issued: actualReferral,
       Referral_Urgency: referralUrgency,
       Referral_PHCC: referralPHCC,
       FollowUp_Status: 0,
@@ -1249,27 +1247,17 @@ export default function App() {
     const updated = [newRecord, ...records];
     if (!persistRecords(updated)) return;
 
-    // The eye photo lives in IndexedDB (keyed by Child_ID), never in localStorage.
-    if (eyePhoto) {
-      try {
-        const stored = await saveEyePhoto(newRecord.Child_ID, eyePhoto.blob);
-        if (!stored) {
-          console.warn('Eye photo could not be stored in IndexedDB for', newRecord.Child_ID);
-        }
-      } catch (error) {
-        console.warn('Eye photo could not be stored in IndexedDB', error);
-      }
-    }
-
     setRecords(updated);
 
     notify(`حُفظ فحص التلميذ ${newRecord.Child_ID}. بدأ سجل تلميذ جديد.`, 'success');
-    // Clear active draft after successful commit
+    // Clear active draft after successful commit.
     clearScreeningDraft();
-    deleteEyePhoto('__active_draft__').catch(() => {});
+    // IRB Option A: the diagnostic photo is RAM-only for a saved record.
     setEyePhoto(null);
-    // The saved child's name must not leak into the next participant.
-    setChildName('');
+    deleteEyePhoto('__active_draft__').catch(() => {});
+    // Remove any stale local blob that an older build may have stored for this child.
+    deleteEyePhoto(newRecord.Child_ID).catch(() => {});
+    setConsentFlashPhoto(1);
     generateNextId(updated);
     setActiveTab('protocol');
   };
@@ -1312,7 +1300,7 @@ export default function App() {
     draftHydratedRef.current = true;
     if (!draft) return;
     setChildId(draft.childId ?? '');
-    setChildName(draft.childName ?? '');
+    setConsentFlashPhoto(draft.consentFlashPhoto ?? 1);
     setGradeLevel(draft.gradeLevel ?? INITIAL_SESSION_CONTEXT.gradeLevel ?? 1);
     setAgeYears(draft.ageYears ?? defaultAgeForGrade(INITIAL_SESSION_CONTEXT.gradeLevel ?? 1));
     setGender(draft.gender ?? '');
@@ -1361,7 +1349,7 @@ export default function App() {
       updatedAt: Date.now(),
       activeStep,
       childId,
-      childName,
+      consentFlashPhoto,
       gradeLevel,
       ageYears,
       gender,
@@ -1393,7 +1381,6 @@ export default function App() {
     // commit the next participant already has a fresh ID, and saving that as a
     // draft would resurrect a blank form (and a false "restored" notice).
     const hasDraftContent =
-      childName.trim() !== '' ||
       parentalConsent === 1 ||
       gender !== '' ||
       wearsGlasses === 0 ||
@@ -1427,7 +1414,7 @@ export default function App() {
   }, [
     activeTab,
     childId,
-    childName,
+    consentFlashPhoto,
     gradeLevel,
     ageYears,
     gender,
@@ -1804,7 +1791,7 @@ export default function App() {
                         setEyePhoto(null);
                         // Reset screening state
                         setChildId('');
-                        setChildName('');
+                        setConsentFlashPhoto(1);
                         setGradeLevel(INITIAL_SESSION_CONTEXT.gradeLevel ?? 1);
                         setAgeYears(defaultAgeForGrade(INITIAL_SESSION_CONTEXT.gradeLevel ?? 1));
                         setGender('');
@@ -1929,8 +1916,8 @@ export default function App() {
                      <RegistrationAndPaperStation
                   childId={childId}
                   setChildId={handleChildIdChange}
-                  childName={childName}
-                  setChildName={setChildName}
+                  consentFlashPhoto={consentFlashPhoto}
+                  setConsentFlashPhoto={setConsentFlashPhoto}
                   examinerId={examinerId}
                   setExaminerId={setExaminerId}
                   parentalConsent={parentalConsent}
@@ -2041,6 +2028,7 @@ export default function App() {
                   externalEyeScreened={externalEyeScreened}
                   setExternalEyeScreened={setExternalEyeScreened}
                   onEyePhotoCaptured={(photo) => setEyePhoto(photo)}
+                  consentFlashPhoto={consentFlashPhoto}
                   onProceedToCDSS={() => navigateToTab('cdss')}
                      />
                    )}
@@ -2073,6 +2061,7 @@ export default function App() {
                   externalEyeFindings={externalEyeFindings}
                   whoPreScreen={whoPreScreen}
                   eyePhotoDataUrl={eyePhoto?.dataUrl}
+                  consentFlashPhoto={consentFlashPhoto}
                   onCommitRecord={() => { void handleCommitRecord(); }}
                   onProceedToDatabase={() => {
                     setAdminPanel(isAdminSession ? 'dashboard' : 'records');

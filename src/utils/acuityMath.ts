@@ -62,7 +62,10 @@ export const LOGMAR_MAP: Record<string, number> = {
   [UNTESTABLE_ACUITY_LABEL]: UNTTESTABLE_LOGMAR,
 };
 
-function getObservedLogmar(snellen: string | undefined, recordedLogmar: number | undefined): number | null {
+function getObservedLogmar(
+  snellen: string | undefined | null,
+  recordedLogmar: number | null | undefined,
+): number | null {
   const label = snellen?.trim();
   if (!label) return null;
   // Tolerate the WHO untestable code written with or without its full label.
@@ -73,27 +76,41 @@ function getObservedLogmar(snellen: string | undefined, recordedLogmar: number |
 }
 
 /**
+ * A numeric LogMAR score is valid only when it is finite and is **not** the
+ * WHO untestable sentinel (`88`). The sentinel is an administrative code, never
+ * a measured acuity value, so it must never be averaged, differenced or
+ * printed as a number.
+ */
+export function isValidLogmar(value: number | null | undefined): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value !== UNTTESTABLE_LOGMAR;
+}
+
+/** True when a value is the WHO untestable sentinel (`88`). */
+export function isUntestableLogmar(value: number | null | undefined): boolean {
+  return value === UNTTESTABLE_LOGMAR;
+}
+
+/**
  * Worse-seeing eye = Math.max(OD, OS) over valid numeric LogMAR scores.
- * The worse eye is the primary unit of analysis (Murdoch et al.). Returns NaN
- * when neither eye has a valid numeric score (exports as SPSS system-missing).
+ * The worse eye is the primary unit of analysis (Murdoch et al.). Returns
+ * `null` (not `NaN`) when neither eye has a valid numeric score — the CSV
+ * layer turns `null` into SPSS system-missing (`''`).
  */
 export function worseEyeLogMAR(
-  odLogmar: number | undefined,
-  osLogmar: number | undefined
-): number {
-  const valid = [odLogmar, osLogmar].filter(
-    (value): value is number => typeof value === 'number' && Number.isFinite(value)
-  );
-  if (valid.length === 0) return Number.NaN;
+  odLogmar: number | null | undefined,
+  osLogmar: number | null | undefined
+): number | null {
+  const valid = [odLogmar, osLogmar].filter((value): value is number => isValidLogmar(value));
+  if (valid.length === 0) return null;
   return Math.max(...valid);
 }
 
 /** True when either eye of the pair recorded the WHO untestable code (88). */
 export function isUntestablePair(
-  odLogmar: number | undefined,
-  osLogmar: number | undefined
+  odLogmar: number | null | undefined,
+  osLogmar: number | null | undefined
 ): boolean {
-  return odLogmar === UNTTESTABLE_LOGMAR || osLogmar === UNTTESTABLE_LOGMAR;
+  return isUntestableLogmar(odLogmar) || isUntestableLogmar(osLogmar);
 }
 
 function binaryFlag(value: unknown): 0 | 1 | null {
@@ -149,6 +166,68 @@ export function snellenToLogmar(label: string | undefined | null): number | unde
   return LOGMAR_MAP[value] ?? (value === '6/9' ? 0.2 : undefined);
 }
 
+/** Worst (largest) valid LogMAR across the supplied labels; `null` when none are valid. */
+function worstValidLogmarFromLabels(labels: Array<string | undefined | null>): number | null {
+  const values = labels.map(snellenToLogmar).filter((value): value is number => isValidLogmar(value));
+  if (values.length === 0) return null;
+  return Math.max(...values);
+}
+
+/** True when any supplied Snellen label carries the WHO untestable sentinel. */
+function anyUntestableLabel(labels: Array<string | undefined | null>): boolean {
+  return labels.some((label) => snellenToLogmar(label) === UNTTESTABLE_LOGMAR);
+}
+
+/**
+ * Smart (2 m) acuity referral at the 6/12 tier (worse eye LogMAR >= 0.30).
+ * A WHO untestable result (code 88) always refers.
+ */
+export function smartAcuityRefer6_12(
+  odSnellen: string | undefined | null,
+  osSnellen: string | undefined | null,
+): 0 | 1 {
+  const labels = [odSnellen, osSnellen];
+  if (anyUntestableLabel(labels)) return 1;
+  const worst = worstValidLogmarFromLabels(labels);
+  return worst !== null && worst >= REFERRAL_LOGMAR_CUTOFF ? 1 : 0;
+}
+
+/**
+ * Smart (2 m) acuity referral at the 6/9.5 tier (worse eye LogMAR >= 0.20).
+ * A WHO untestable result (code 88) always refers.
+ */
+export function smartAcuityRefer6_9_5(
+  odSnellen: string | undefined | null,
+  osSnellen: string | undefined | null,
+): 0 | 1 {
+  const labels = [odSnellen, osSnellen];
+  if (anyUntestableLabel(labels)) return 1;
+  const worst = worstValidLogmarFromLabels(labels);
+  return worst !== null && worst >= 0.20 ? 1 : 0;
+}
+
+/** Paper (6 m) Snellen referral at the 6/9.5 tier (worse eye LogMAR >= 0.20) or untestable. */
+export function snellen6mRefer6_9_5(
+  odSnellen: string | undefined | null,
+  osSnellen: string | undefined | null,
+): 0 | 1 {
+  const labels = [odSnellen, osSnellen];
+  if (anyUntestableLabel(labels)) return 1;
+  const worst = worstValidLogmarFromLabels(labels);
+  return worst !== null && worst >= 0.20 ? 1 : 0;
+}
+
+/** Paper (6 m) acuity referral at the 6/12 tier (worse eye LogMAR >= 0.30) or untestable. */
+export function paperReferral6_12(
+  odSnellen: string | undefined | null,
+  osSnellen: string | undefined | null,
+): 0 | 1 {
+  const labels = [odSnellen, osSnellen];
+  if (anyUntestableLabel(labels)) return 1;
+  const worst = worstValidLogmarFromLabels(labels);
+  return worst !== null && worst >= REFERRAL_LOGMAR_CUTOFF ? 1 : 0;
+}
+
 /** Extra WHO 2025 / AAPOS inputs that complete the triage verdict. */
 export interface ClinicalDecisionContext {
   /** Paper-station (6 m) acuity for the right eye. */
@@ -184,8 +263,8 @@ export interface ClinicalDecisionContext {
 export function classifyClinicalDecision(
   odSnellen: string,
   osSnellen: string,
-  hirschbergMM: number,
-  mrd1MM: number,
+  hirschbergMM: number | null,
+  mrd1MM: number | null,
   asthenopiaScore: number,
   context: ClinicalDecisionContext = {},
 ): {
@@ -195,21 +274,21 @@ export function classifyClinicalDecision(
   detailsAr: string;
   referralCode: number;
 } {
-  const odLog = snellenToLogmar(odSnellen) ?? 0;
-  const osLog = snellenToLogmar(osSnellen) ?? 0;
-  const paperOdLog = snellenToLogmar(context.paperOd) ?? 0;
-  const paperOsLog = snellenToLogmar(context.paperOs) ?? 0;
+  // The composite model decision is driven by the smart (2 m) acuity, the
+  // ocular biometry, the external-eye red flags and the WHO pre-screen only.
+  // The paper station carries its own independent referral flag and is
+  // intentionally excluded here so the two methods cannot contaminate each
+  // other (see `AlBasar_Composite_Refer_6_12` in the record schema).
+  const smartLabels = [odSnellen, osSnellen];
+  const untestable = anyUntestableLabel(smartLabels);
+  const odLog = snellenToLogmar(odSnellen);
+  const osLog = snellenToLogmar(osSnellen);
+  const worstLog = worstValidLogmarFromLabels(smartLabels);
+  // Inter-ocular difference is undefined when either eye is untestable/invalid.
+  const iod = isValidLogmar(odLog) && isValidLogmar(osLog) ? Math.abs(odLog - osLog) : null;
 
-  // The worse result across both stations drives the acuity tier.
-  const worstLog = Math.max(odLog, osLog, paperOdLog, paperOsLog);
-  const smartIod = Math.abs(odLog - osLog);
-  const paperIod = context.paperOd && context.paperOs
-    ? Math.abs(paperOdLog - paperOsLog)
-    : 0;
-  const iod = Math.max(smartIod, paperIod);
-
-  const hasStrabismus = hirschbergMM >= 1.0;
-  const hasPtosis = mrd1MM < 2.5;
+  const hasStrabismus = typeof hirschbergMM === 'number' && Number.isFinite(hirschbergMM) && hirschbergMM >= 1.0;
+  const hasPtosis = typeof mrd1MM === 'number' && Number.isFinite(mrd1MM) && mrd1MM < 2.5;
 
   const findings = context.externalEyeFindings ?? [];
   const urgentFlags = findings.filter((flag) =>
@@ -220,16 +299,13 @@ export function classifyClinicalDecision(
   const eyePain = context.whoPreScreen?.eyePainOrSevereItch === 'YES';
   const diabetes = context.whoPreScreen?.diabetes === 'YES';
 
-  const untestable = [odSnellen, osSnellen, context.paperOd, context.paperOs]
-    .some((label) => snellenToLogmar(label) === UNTTESTABLE_LOGMAR);
-
   const urgentReasons: string[] = [];
-  if (untestable) urgentReasons.push('رمز 88 (غير قابل للفحص الميداني) في إحدى المحطات');
+  if (untestable) urgentReasons.push('رمز 88 (غير قابل للفحص الميداني) في المحطة الرقمية');
   if (hasStrabismus) urgentReasons.push('عدم تماثل انعكاس قرني ≥ 1.0 مم');
   if (hasPtosis) urgentReasons.push('MRD₁ أقل من 2.5 مم');
   // The WHO-88 sentinel (88 LogMAR) is not a real acuity value — never print it
   // as a numeric LogMAR; the code-88 reason above already states the finding.
-  if (!untestable && worstLog >= URGENT_LOGMAR_CUTOFF) {
+  if (!untestable && worstLog !== null && worstLog >= URGENT_LOGMAR_CUTOFF) {
     urgentReasons.push(`أسوأ حدة بصر ${worstLog.toFixed(2)} LogMAR (≤ 6/36)`);
   }
   if (urgentFlags.length > 0) urgentReasons.push(`علامات فحص خارجي: ${urgentFlags.join('، ')}`);
@@ -238,16 +314,16 @@ export function classifyClinicalDecision(
   if (urgentReasons.length > 0) {
     return {
       urgency: 'MODEL_PRIORITY',
-      categoryAr: 'إحالة عاجلة — مراجعة طبيب عيون خلال 48 ساعة',
-      categoryEn: 'Urgent referral - ophthalmology review within 48 hours',
-      detailsAr: `أسباب الإحالة العاجلة: ${urgentReasons.join('؛ ')}. وفق WHO 2025 / AAPOS يُحال الطفل إلى طبيب عيون خلال 48 ساعة.`,
+      categoryAr: 'إحالة عاجلة — أولوية عاجلة (48 ساعة — مقترح محلي)',
+      categoryEn: 'Urgent referral - local 48-hour priority',
+      detailsAr: `أسباب الإحالة العاجلة: ${urgentReasons.join('؛ ')}. تُمنح الحالة أولوية عاجلة (48 ساعة — مقترح محلي) لمراجعة طبيب العيون.`,
       referralCode: 1,
     };
   }
 
   const reviewReasons: string[] = [];
-  if (!untestable && worstLog >= REFERRAL_LOGMAR_CUTOFF) reviewReasons.push(`أسوأ حدة بصر ${worstLog.toFixed(2)} LogMAR (≤ 6/12)`);
-  if (iod >= IOD_LOGMAR_THRESHOLD) reviewReasons.push(`فرق العينين ${iod.toFixed(2)} LogMAR`);
+  if (!untestable && worstLog !== null && worstLog >= REFERRAL_LOGMAR_CUTOFF) reviewReasons.push(`أسوأ حدة بصر ${worstLog.toFixed(2)} LogMAR (≤ 6/12)`);
+  if (iod !== null && iod >= IOD_LOGMAR_THRESHOLD) reviewReasons.push(`فرق العينين ${iod.toFixed(2)} LogMAR`);
   if (reviewFlags.length > 0) reviewReasons.push(`علامات فحص خارجي: ${reviewFlags.join('، ')}`);
   if (diabetes) reviewReasons.push('سكري معروف لدى الطفل');
   if (asthenopiaScore >= ASTHENOPIA_REVIEW_THRESHOLD) reviewReasons.push(`أعراض إجهاد بصري (${asthenopiaScore}/5)`);
@@ -257,7 +333,7 @@ export function classifyClinicalDecision(
       urgency: 'MODEL_REVIEW',
       categoryAr: 'إحالة — مراجعة المركز الصحي خلال أسبوعين',
       categoryEn: 'Standard referral - PHCC review within two weeks',
-      detailsAr: `أسسباب المراجعة: ${reviewReasons.join('؛ ')}. تُحال الحالة إلى مركز الصحة الأولية خلال أسبوعين وفق WHO 2025.`,
+      detailsAr: `أسباب المراجعة: ${reviewReasons.join('؛ ')}. تُحال الحالة إلى مركز الصحة الأولية خلال أسبوعين وفق WHO 2025.`,
       referralCode: 1,
     };
   }
@@ -272,14 +348,28 @@ export function classifyClinicalDecision(
 }
 
 /**
- * Generate CSV with UTF-8 BOM for Arabic language support in Excel and SPSS v.26
+ * Generate CSV with UTF-8 BOM for Arabic language support in Excel and SPSS v.26.
+ *
+ * `null`, `NaN`/`Infinity` and the WHO untestable sentinel (`88`) are all
+ * exported as an empty cell (SPSS system-missing). A raw `88` must never be
+ * imported as a numeric LogMAR value.
  */
 export function generateSPSS_CSV(records: StudentScreeningRecord[]): string {
   if (records.length === 0) return '';
-  const quote = (value: string | undefined) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+  const quote = (value: string | number | null | undefined) =>
+    `"${String(value ?? '').replace(/"/g, '""')}"`;
+  /** SPSS system-missing: null, non-finite values and the WHO 88 sentinel become `''`. */
+  const numCell = (value: number | null | undefined): string => {
+    if (value === null || value === undefined) return '';
+    if (!Number.isFinite(value)) return '';
+    if (value === UNTTESTABLE_LOGMAR) return '';
+    return String(value);
+  };
+  const binaryCell = (value: number | null | undefined): string =>
+    value === 0 || value === 1 ? String(value) : '';
+
   const headers = [
     'Child_ID',
-    'Child_Name',
     'Examiner_ID',
     'Examiner_Full_Name',
     'Device_ID',
@@ -290,6 +380,7 @@ export function generateSPSS_CSV(records: StudentScreeningRecord[]): string {
     'Smart_Started_At',
     'Smart_Completed_At',
     'Parental_Consent',
+    'Consent_Flash_Photo',
     'Examination_Date',
     'School_Name',
     'School_Sector',
@@ -305,6 +396,9 @@ export function generateSPSS_CSV(records: StudentScreeningRecord[]): string {
     'Paper_LogMAR_Worse',
     'Paper_Time_Sec',
     'Paper_Referral',
+    'Paper_Untestable_Flag',
+    'Paper_Untestable_Reason',
+    'Snellen6m_Refer_6_9_5',
     'Smart_Snellen_OD',
     'Smart_LogMAR_OD',
     'Smart_Snellen_OS',
@@ -312,6 +406,10 @@ export function generateSPSS_CSV(records: StudentScreeningRecord[]): string {
     'Smart_LogMAR_Worse',
     'Smart_IOD_LogMAR',
     'Smart_Time_Sec',
+    'Smart_Acuity_Refer_6_12',
+    'Smart_Acuity_Refer_6_9_5',
+    'Smart_Untestable_Flag',
+    'Smart_Untestable_Reason',
     'Hirschberg_Asym_mm',
     'Hirschberg_Prism_Diopters',
     'MRD1_Min_mm',
@@ -319,12 +417,13 @@ export function generateSPSS_CSV(records: StudentScreeningRecord[]): string {
     'AI_Quality_Flag',
     'Asthenopia_Score',
     'Final_Triage_Referral',
+    'AlBasar_Composite_Refer_6_12',
+    'Actual_Referral_Issued',
     'Referral_Urgency',
     'Referral_PHCC',
     'FollowUp_Status',
     'Spectacles_Prescribed_Fitted',
     'External_Eye_Findings',
-    'Eye_Photo_URL',
     'WHO_PreScreen_Summary',
     'Child_Assent',
     'PreScreen_Diabetes',
@@ -337,9 +436,8 @@ export function generateSPSS_CSV(records: StudentScreeningRecord[]): string {
     'Gold_Standard_Masked'
   ];
 
-  const rows = records.map(r => [
+  const rows = records.map((r) => [
     quote(r.Child_ID),
-    quote(r.Child_Name),
     quote(r.Examiner_ID),
     quote(r.Examiner_Full_Name),
     quote(r.Device_ID),
@@ -349,50 +447,59 @@ export function generateSPSS_CSV(records: StudentScreeningRecord[]): string {
     quote(r.Smart_Examiner_ID),
     quote(r.Smart_Started_At),
     quote(r.Smart_Completed_At),
-    r.Parental_Consent,
+    numCell(r.Parental_Consent),
+    numCell(r.Consent_Flash_Photo),
     quote(r.Examination_Date),
     quote(r.School_Name),
     quote(r.School_Sector),
-    r.Grade_Level,
-    r.Age_Years,
+    numCell(r.Grade_Level),
+    numCell(r.Age_Years),
     quote(r.Gender),
-    r.Wears_Glasses,
+    numCell(r.Wears_Glasses),
     quote(r.Crossover_Sequence),
     quote(r.Paper_Snellen_OD),
-    r.Paper_LogMAR_OD,
+    numCell(r.Paper_LogMAR_OD),
     quote(r.Paper_Snellen_OS),
-    r.Paper_LogMAR_OS,
+    numCell(r.Paper_LogMAR_OS),
     // Worse-seeing eye = Math.max(OD, OS); recomputed for records saved before this field existed.
-    r.Paper_LogMAR_Worse ?? worseEyeLogMAR(r.Paper_LogMAR_OD, r.Paper_LogMAR_OS),
-    r.Paper_Time_Sec,
-    r.Paper_Referral,
+    numCell(r.Paper_LogMAR_Worse ?? worseEyeLogMAR(r.Paper_LogMAR_OD, r.Paper_LogMAR_OS)),
+    numCell(r.Paper_Time_Sec),
+    numCell(r.Paper_Referral),
+    binaryCell(r.Paper_Untestable_Flag),
+    numCell(r.Paper_Untestable_Reason),
+    binaryCell(r.Snellen6m_Refer_6_9_5),
     quote(r.Smart_Snellen_OD),
-    r.Smart_LogMAR_OD,
+    numCell(r.Smart_LogMAR_OD),
     quote(r.Smart_Snellen_OS),
-    r.Smart_LogMAR_OS,
-    r.Smart_LogMAR_Worse ?? worseEyeLogMAR(r.Smart_LogMAR_OD, r.Smart_LogMAR_OS),
-    r.Smart_IOD_LogMAR,
-    r.Smart_Time_Sec,
-    r.Hirschberg_Asym_mm,
-    r.Hirschberg_Prism_Diopters,
-    r.MRD1_Min_mm,
-    r.Triage_Ocular_Flag,
-    r.AI_Quality_Flag ?? '',
-    r.Asthenopia_Score,
-    r.Final_Triage_Referral,
+    numCell(r.Smart_LogMAR_OS),
+    numCell(r.Smart_LogMAR_Worse ?? worseEyeLogMAR(r.Smart_LogMAR_OD, r.Smart_LogMAR_OS)),
+    numCell(r.Smart_IOD_LogMAR),
+    numCell(r.Smart_Time_Sec),
+    binaryCell(r.Smart_Acuity_Refer_6_12),
+    binaryCell(r.Smart_Acuity_Refer_6_9_5),
+    binaryCell(r.Smart_Untestable_Flag),
+    numCell(r.Smart_Untestable_Reason),
+    numCell(r.Hirschberg_Asym_mm),
+    numCell(r.Hirschberg_Prism_Diopters),
+    numCell(r.MRD1_Min_mm),
+    numCell(r.Triage_Ocular_Flag),
+    numCell(r.AI_Quality_Flag),
+    numCell(r.Asthenopia_Score),
+    numCell(r.Final_Triage_Referral),
+    binaryCell(r.AlBasar_Composite_Refer_6_12),
+    binaryCell(r.Actual_Referral_Issued),
     quote(r.Referral_Urgency),
     quote(r.Referral_PHCC),
-    r.FollowUp_Status,
-    r.Spectacles_Prescribed_Fitted ?? '',
+    numCell(r.FollowUp_Status),
+    numCell(r.Spectacles_Prescribed_Fitted),
     quote((r.WHO_Screening?.externalEyeFindings ?? []).join(';') || 'NONE'),
-    quote(r.Eye_Photo_URL || 'NONE'),
     quote(r.WHO_PreScreen
       ? `Assent:${r.WHO_PreScreen.childAssent};Diabetes:${r.WHO_PreScreen.diabetes};EyePain:${r.WHO_PreScreen.eyePainOrSevereItch};ParentVision:${r.WHO_PreScreen.parentVisionConcern};TeacherVision:${r.WHO_PreScreen.teacherVisionConcern};Learning:${r.WHO_PreScreen.learningConcern};Spectacles:${r.WHO_PreScreen.spectacles}`
       : 'NONE'),
     quote(r.Child_Assent || r.WHO_PreScreen?.childAssent || ''),
     quote(r.WHO_PreScreen?.diabetes || ''),
     quote(r.WHO_PreScreen?.eyePainOrSevereItch || ''),
-    r.Gold_Standard_Confirmed ?? 99,
+    numCell(r.Gold_Standard_Confirmed ?? 99),
     quote(r.Gold_Standard_Method),
     quote(r.Gold_Standard_Examiner_ID),
     quote(r.Gold_Standard_Date),

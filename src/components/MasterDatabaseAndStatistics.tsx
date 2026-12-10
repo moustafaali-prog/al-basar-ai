@@ -598,10 +598,12 @@ export const MasterDatabaseAndStatistics: React.FC<DatabaseProps> = ({
                       <td className="py-2 px-3">
                         <span
                           className={
-                            record.Smart_IOD_LogMAR >= 0.20 ? 'text-amber-600 font-bold' : ''
+                            (record.Smart_IOD_LogMAR ?? 0) >= 0.20 ? 'text-amber-600 font-bold' : ''
                           }
                         >
-                          {record.Smart_IOD_LogMAR.toFixed(2)}
+                          {record.Smart_IOD_LogMAR === null || record.Smart_IOD_LogMAR === undefined
+                            ? '—'
+                            : record.Smart_IOD_LogMAR.toFixed(2)}
                         </span>
                       </td>
                       <td className="py-2 px-3 text-emerald-700 font-bold">

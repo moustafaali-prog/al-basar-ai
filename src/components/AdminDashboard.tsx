@@ -40,7 +40,7 @@ const URGENCY_LABELS: Record<string, string> = {
   MODEL_PRIORITY: 'أولوية أعلى',
   ROUTINE: 'متابعة روتينية',
   PHCC_2WEEKS: 'خلال أسبوعين',
-  URGENT_48H: 'خلال 48 ساعة',
+  URGENT_48H: 'أولوية عاجلة (48 ساعة — مقترح محلي)',
 };
 
 /** Referral urgency that counts as "urgent" for the KPI strip. */

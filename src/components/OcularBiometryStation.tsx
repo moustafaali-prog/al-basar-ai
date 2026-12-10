@@ -339,6 +339,8 @@ interface OcularBiometryProps {
    * Supabase Storage during the next cloud sync.
    */
   onEyePhotoCaptured?: (photo: { blob: Blob; dataUrl: string }) => void;
+  /** IRB Option A: `0` skips the camera entirely (no flash-photo consent). */
+  consentFlashPhoto?: 0 | 1;
   onProceedToCDSS: () => void;
 }
 
@@ -542,6 +544,7 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
   externalEyeScreened,
   setExternalEyeScreened,
   onEyePhotoCaptured,
+  consentFlashPhoto = 1,
   onProceedToCDSS,
 }) => {
   const { notify } = useFeedback();
@@ -839,6 +842,8 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
    * localStorage, so the offline record store stays small.
    */
   const emitCompressedPhoto = useCallback(async (source: HTMLCanvasElement | HTMLImageElement) => {
+    // IRB Option A: no photo is produced when flash-photo consent was refused.
+    if (consentFlashPhoto === 0) return;
     if (!onEyePhotoCaptured) return;
     try {
       const { compressImageToBlob, blobToDataUrl } = await import('../utils/imageCompress');
@@ -848,7 +853,7 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
     } catch (error) {
       console.warn('Eye photo compression failed', error);
     }
-  }, [onEyePhotoCaptured]);
+  }, [onEyePhotoCaptured, consentFlashPhoto]);
 
   const processLoadedImage = useCallback(async (image: HTMLImageElement) => {
     // Uploaded phone portraits are frequently underexposed for the same reason
@@ -1591,6 +1596,28 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
 
   return (
     <div className="ocular-layout">
+      {consentFlashPhoto === 0 && (
+        <section className="m3-card card-pad ocular-capture-card">
+          <div className="card-head card-head--tight">
+            <div>
+              <h2 className="card-head__title">
+                <Eye size={20} aria-hidden="true" />
+                صورة العين — متخطاة
+              </h2>
+              <p className="card-head__sub">لم يُمنح إذن صورة العين بالفلاش (Consent_Flash_Photo = 0).</p>
+            </div>
+          </div>
+          <div className="ocular-status is-info" role="status">
+            <ShieldCheck size={16} aria-hidden="true" />
+            <span>
+              تُخطّى كاميرا الخطوة 3 ويُحفظ الانعكاس القرني وMRD₁ كـ«غير متاح».
+              تبقى قوائم فحص العين الخارجي والإجهاد البصري متاحة بالكامل.
+            </span>
+          </div>
+        </section>
+      )}
+
+      {consentFlashPhoto !== 0 && (
       <section className="m3-card card-pad ocular-capture-card">
         <div className="card-head card-head--tight">
           <div>
@@ -1729,6 +1756,11 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
 
           <div className="capture-actions__row">
             <label className="m3-btn m3-btn--outline m3-btn--sm cursor-pointer">
+              <Camera size={16} aria-hidden="true" />
+              كاميرا الجهاز
+              <input type="file" accept="image/*" capture="environment" onChange={handleFileUpload} className="hidden" />
+            </label>
+            <label className="m3-btn m3-btn--outline m3-btn--sm cursor-pointer">
               <Upload size={16} aria-hidden="true" />
               رفع صورة
               <input type="file" accept="image/*" onChange={handleFileUpload} className="hidden" />
@@ -1859,6 +1891,7 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
           تحليل محلي بالكامل — لا تُرفع الصورة.
         </p>
       </section>
+      )}
 
       <section className="m3-card card-pad">
         <div className="card-head card-head--tight">

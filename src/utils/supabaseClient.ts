@@ -179,7 +179,8 @@ export function mapRecordToSupabaseRow(
 ): Record<string, unknown> {
   return {
     child_id: record.Child_ID,
-    child_name: n(record.Child_Name),
+    // IRB Option A: the child name is never written to Supabase.
+    child_name: null,
     owner_id: ownerId ?? n(record.Owner_ID),
     examiner_id: record.Examiner_ID,
     examiner_full_name: n(record.Examiner_Full_Name),
@@ -191,6 +192,7 @@ export function mapRecordToSupabaseRow(
     smart_started_at: n(record.Smart_Started_At),
     smart_completed_at: n(record.Smart_Completed_At),
     parental_consent: toSafeInt(record.Parental_Consent),
+    consent_flash_photo: toSafeInt(record.Consent_Flash_Photo),
     child_assent: n(record.Child_Assent),
     school_name: record.School_Name,
     school_sector: record.School_Sector,
@@ -212,6 +214,9 @@ export function mapRecordToSupabaseRow(
     // The column is `numeric`, NOT `integer` — see `supabase/schema.sql`.
     paper_time_sec: toSafeNum(record.Paper_Time_Sec),
     paper_referral: toSafeInt(record.Paper_Referral),
+    paper_untestable_flag: toSafeInt(record.Paper_Untestable_Flag),
+    paper_untestable_reason: toSafeInt(record.Paper_Untestable_Reason),
+    snellen6m_refer_6_9_5: toSafeInt(record.Snellen6m_Refer_6_9_5),
     smart_snellen_od: record.Smart_Snellen_OD,
     smart_acuity_od_below_test_range: n(record.Smart_Acuity_OD_Below_Test_Range),
     smart_logmar_od: toSafeNum63(record.Smart_LogMAR_OD),
@@ -222,6 +227,10 @@ export function mapRecordToSupabaseRow(
     smart_iod_logmar: toSafeNum63(record.Smart_IOD_LogMAR),
     // Duration in seconds with one decimal — same rule as `paper_time_sec`.
     smart_time_sec: toSafeNum(record.Smart_Time_Sec),
+    smart_acuity_refer_6_12: toSafeInt(record.Smart_Acuity_Refer_6_12),
+    smart_acuity_refer_6_9_5: toSafeInt(record.Smart_Acuity_Refer_6_9_5),
+    smart_untestable_flag: toSafeInt(record.Smart_Untestable_Flag),
+    smart_untestable_reason: toSafeInt(record.Smart_Untestable_Reason),
     hirschberg_asym_mm: toSafeNum63(record.Hirschberg_Asym_mm),
     hirschberg_prism_diopters: toSafeInt(record.Hirschberg_Prism_Diopters),
     mrd1_min_mm: toSafeNum63(record.MRD1_Min_mm),
@@ -229,6 +238,8 @@ export function mapRecordToSupabaseRow(
     ai_quality_flag: toSafeInt(record.AI_Quality_Flag),
     asthenopia_score: toSafeInt(record.Asthenopia_Score),
     final_triage_referral: toSafeInt(record.Final_Triage_Referral),
+    al_basar_composite_refer_6_12: toSafeInt(record.AlBasar_Composite_Refer_6_12),
+    actual_referral_issued: toSafeInt(record.Actual_Referral_Issued),
     referral_urgency: record.Referral_Urgency,
     referral_phcc: record.Referral_PHCC,
     follow_up_status: toSafeInt(record.FollowUp_Status),
@@ -239,7 +250,8 @@ export function mapRecordToSupabaseRow(
     gold_standard_date: n(record.Gold_Standard_Date),
     gold_standard_criteria: n(record.Gold_Standard_Criteria),
     gold_standard_masked: n(record.Gold_Standard_Masked),
-    eye_photo_url: n(record.Eye_Photo_URL),
+    // IRB Option A: no eye photo object path is ever persisted to Supabase.
+    eye_photo_url: null,
     examination_date: record.Examination_Date,
   };
 }
@@ -256,6 +268,10 @@ export function mapSupabaseRowToRecord(row: Record<string, unknown>): StudentScr
     value === null || value === undefined ? undefined : Number(value);
   const bool = (value: unknown): boolean | undefined =>
     value === null || value === undefined ? undefined : Boolean(value);
+  const binary = (value: unknown): 0 | 1 | undefined => {
+    const parsed = num(value);
+    return parsed === 0 || parsed === 1 ? parsed : undefined;
+  };
 
   const whoScreening = (row.who_screening ?? null) as StudentScreeningRecord['WHO_Screening'];
   const externalFindings = row.external_eye_findings;
@@ -275,6 +291,7 @@ export function mapSupabaseRowToRecord(row: Record<string, unknown>): StudentScr
     Smart_Started_At: str(row.smart_started_at),
     Smart_Completed_At: str(row.smart_completed_at),
     Parental_Consent: num(row.parental_consent) ?? 0,
+    Consent_Flash_Photo: binary(row.consent_flash_photo),
     Child_Assent: str(row.child_assent) as StudentScreeningRecord['Child_Assent'],
     Examination_Date: str(row.examination_date) ?? new Date().toISOString(),
     School_Name: str(row.school_name) ?? '',
@@ -288,28 +305,37 @@ export function mapSupabaseRowToRecord(row: Record<string, unknown>): StudentScr
     WHO_Referral_Flag: num(row.who_referral_flag),
     Crossover_Sequence: str(row.crossover_sequence) ?? '',
     Paper_Snellen_OD: str(row.paper_snellen_od) ?? '',
-    Paper_LogMAR_OD: num(row.paper_logmar_od) ?? 0,
+    Paper_LogMAR_OD: num(row.paper_logmar_od) ?? null,
     Paper_Snellen_OS: str(row.paper_snellen_os) ?? '',
-    Paper_LogMAR_OS: num(row.paper_logmar_os) ?? 0,
+    Paper_LogMAR_OS: num(row.paper_logmar_os) ?? null,
     Paper_LogMAR_Worse: num(row.paper_logmar_worse),
     Paper_Time_Sec: num(row.paper_time_sec) ?? 0,
     Paper_Referral: num(row.paper_referral) ?? 0,
+    Paper_Untestable_Flag: num(row.paper_untestable_flag),
+    Paper_Untestable_Reason: num(row.paper_untestable_reason),
+    Snellen6m_Refer_6_9_5: num(row.snellen6m_refer_6_9_5),
     Smart_Snellen_OD: str(row.smart_snellen_od) ?? '',
     Smart_Acuity_OD_Below_Test_Range: bool(row.smart_acuity_od_below_test_range),
-    Smart_LogMAR_OD: num(row.smart_logmar_od) ?? 0,
+    Smart_LogMAR_OD: num(row.smart_logmar_od) ?? null,
     Smart_Snellen_OS: str(row.smart_snellen_os) ?? '',
     Smart_Acuity_OS_Below_Test_Range: bool(row.smart_acuity_os_below_test_range),
-    Smart_LogMAR_OS: num(row.smart_logmar_os) ?? 0,
+    Smart_LogMAR_OS: num(row.smart_logmar_os) ?? null,
     Smart_LogMAR_Worse: num(row.smart_logmar_worse),
-    Smart_IOD_LogMAR: num(row.smart_iod_logmar) ?? 0,
+    Smart_IOD_LogMAR: num(row.smart_iod_logmar) ?? null,
     Smart_Time_Sec: num(row.smart_time_sec) ?? 0,
-    Hirschberg_Asym_mm: num(row.hirschberg_asym_mm) ?? 0,
-    Hirschberg_Prism_Diopters: num(row.hirschberg_prism_diopters) ?? 0,
-    MRD1_Min_mm: num(row.mrd1_min_mm) ?? 0,
+    Smart_Acuity_Refer_6_12: num(row.smart_acuity_refer_6_12),
+    Smart_Acuity_Refer_6_9_5: num(row.smart_acuity_refer_6_9_5),
+    Smart_Untestable_Flag: num(row.smart_untestable_flag),
+    Smart_Untestable_Reason: num(row.smart_untestable_reason),
+    Hirschberg_Asym_mm: num(row.hirschberg_asym_mm) ?? null,
+    Hirschberg_Prism_Diopters: num(row.hirschberg_prism_diopters) ?? null,
+    MRD1_Min_mm: num(row.mrd1_min_mm) ?? null,
     Triage_Ocular_Flag: num(row.triage_ocular_flag) ?? 0,
     AI_Quality_Flag: num(row.ai_quality_flag),
     Asthenopia_Score: num(row.asthenopia_score) ?? 0,
     Final_Triage_Referral: num(row.final_triage_referral) ?? 0,
+    AlBasar_Composite_Refer_6_12: num(row.al_basar_composite_refer_6_12),
+    Actual_Referral_Issued: num(row.actual_referral_issued),
     Referral_Urgency: (str(row.referral_urgency) ?? 'ROUTINE') as StudentScreeningRecord['Referral_Urgency'],
     Referral_PHCC: str(row.referral_phcc) ?? '',
     FollowUp_Status: num(row.follow_up_status) ?? 0,

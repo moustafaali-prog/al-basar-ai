@@ -628,7 +628,8 @@ export function getStandaloneHTMLContent(): string {
 
   function csvCell(value) {
     if (value === undefined || value === null) return '';
-    if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '';
+    // WHO untestable sentinel (88) must never import as a numeric acuity value.
+    if (typeof value === 'number') return Number.isFinite(value) && value !== 88 ? String(value) : '';
     return '"' + String(value).replace(/"/g, '""') + '"';
   }
 
