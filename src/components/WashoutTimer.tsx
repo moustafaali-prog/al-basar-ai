@@ -121,7 +121,8 @@ export const WashoutTimer: React.FC<WashoutTimerProps> = ({ variant = 'light' })
       ) : isComplete ? (
         <>
           <span aria-hidden="true">✅</span>
-          <span>اكتملت الراحة البصرية (دقيقتان)</span>
+          <span className="washout-timer__long">اكتملت الراحة البصرية (دقيقتان)</span>
+          <span className="washout-timer__short">اكتملت الراحة</span>
           <button
             type="button"
             onClick={resetTimer}
@@ -139,7 +140,8 @@ export const WashoutTimer: React.FC<WashoutTimerProps> = ({ variant = 'light' })
           aria-label="بدء مؤقت الراحة البصرية لدقيقتين"
         >
           <Play size={13} aria-hidden="true" />
-          ⏱️ مؤقت الراحة البصرية - دقيقتان Washout
+          <span className="washout-timer__long">⏱️ مؤقت الراحة البصرية - دقيقتان Washout</span>
+          <span className="washout-timer__short">⏱️ راحة بصرية 2د</span>
         </button>
       )}
     </div>

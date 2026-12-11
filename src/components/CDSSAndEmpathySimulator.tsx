@@ -50,7 +50,6 @@ interface CDSSProps {
   eyePhotoDataUrl?: string;
   /** IRB Option A: `0` = flash-photo consent refused (camera skipped, biometry null). */
   consentFlashPhoto?: 0 | 1;
-  onCommitRecord: () => void;
   onProceedToDatabase: () => void;
 }
 
@@ -163,7 +162,6 @@ export const CDSSAndEmpathySimulator: React.FC<CDSSProps> = ({
   whoPreScreen,
   eyePhotoDataUrl,
   consentFlashPhoto = 1,
-  onCommitRecord,
   onProceedToDatabase,
 }) => {
   const blackboardCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -430,18 +428,20 @@ export const CDSSAndEmpathySimulator: React.FC<CDSSProps> = ({
       </section>
 
       <div className="final-actions">
-        <button
-          type="button"
-          onClick={onCommitRecord}
-          disabled={!canCommit}
-          className="final-save-cta"
-        >
-          <span className="final-save-cta__icon" aria-hidden="true"><Save size={24} /></span>
+        {/* The single save CTA lives in the persistent wizard action bar, so this
+            panel only reports readiness instead of duplicating the button. */}
+        <div className={`final-save-cta final-save-cta--status${canCommit ? ' is-ready' : ''}`} role="status">
+          <span className="final-save-cta__icon" aria-hidden="true">
+            {canCommit ? <CheckCircle2 size={24} /> : <Save size={24} />}
+          </span>
           <span className="final-save-cta__copy">
-            <strong>💾 حفظ السجل والانتقال للتلميذ التالي</strong>
+            <strong>{canCommit ? '💾 السجل جاهز للحفظ' : '⏳ أكمل البيانات المطلوبة'}</strong>
             <small>{recordCode}</small>
           </span>
-        </button>
+        </div>
+        <p className="final-actions__guide">
+          استخدم زر «حفظ وانتقال للتلميذ التالي» في شريط الإجراءات أسفل الشاشة.
+        </p>
         <button type="button" onClick={downloadParentalCard} className="final-download-btn">
           <Download size={18} aria-hidden="true" />
           📥 تحميل بطاقة السبورة للأم (PNG)

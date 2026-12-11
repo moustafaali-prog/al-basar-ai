@@ -1928,6 +1928,33 @@ export default function App() {
             </div>
           </div>
 
+          {/* One canonical 4-step stepper for every screen size — the previous
+              separate strip plus bottom tab bar duplicated the same state. */}
+          <nav className="stepper" aria-label="خطوات الفحص">
+            {CLINICAL_STEPS.map((step) => {
+              const StepIcon = step.icon;
+              const isActive = activeTab === step.id;
+              const isDone = stepCompleted[step.id];
+              return (
+                <button
+                  key={step.id}
+                  type="button"
+                  className={`stepper__step${isActive ? ' is-active' : ''}${isDone ? ' is-done' : ''}`}
+                  onClick={() => navigateToTab(step.id)}
+                  aria-current={isActive ? 'step' : undefined}
+                  aria-label={`${step.num}. ${step.label}${isDone ? ' — مكتملة' : ''}`}
+                  title={`${step.num}. ${step.label}`}
+                >
+                  <span className="stepper__icon" aria-hidden="true">
+                    {isDone && !isActive ? <Check size={14} /> : <StepIcon size={15} />}
+                  </span>
+                  <span className="stepper__num" aria-hidden="true">{step.num}</span>
+                  <span className="stepper__label">{step.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
           <div className="topbar__actions">
             {/* 1 · One-tap sync with a pending-record badge */}
             <button
@@ -2092,20 +2119,6 @@ export default function App() {
         </div>
       </header>
 
-      <div className="step-indicator">
-        <div className="step-indicator__track">
-          {CLINICAL_STEPS.map((step, idx) => (
-            <React.Fragment key={step.id}>
-              <div className={`step-dot ${activeTab === step.id ? 'is-active' : ''}`}>
-                <span className="step-dot__num">{step.num}</span>
-                <span className="step-dot__label">{step.label}</span>
-              </div>
-              {idx < CLINICAL_STEPS.length - 1 && <span key={`sep-${step.id}`} className="step-sep">→</span>}
-            </React.Fragment>
-          ))}
-        </div>
-      </div>
-
       <main
         className={`app-main${activeTab === 'acuity' ? ' app-main--acuity' : ''}`}
         id="main-content"
@@ -2217,8 +2230,7 @@ export default function App() {
                     setSmartCompletedAt(new Date().toISOString());
                     if (isDigitalFirst) setActiveTab('protocol');
                   }}
-                  onProceedToBiometry={() => navigateToTab('biometry')}
-                  chartMode={chartMode}
+                                    chartMode={chartMode}
                   onChartModeChange={setChartMode}
                      />
                    )}
@@ -2256,8 +2268,7 @@ export default function App() {
                      setCaptureAttemptCount((count) => count + 1);
                    }}
                   consentFlashPhoto={consentFlashPhoto}
-                  onProceedToCDSS={() => navigateToTab('cdss')}
-                     />
+                                       />
                    )}
 
                    {activeTab === 'cdss' && (
@@ -2289,8 +2300,7 @@ export default function App() {
                   whoPreScreen={whoPreScreen}
                   eyePhotoDataUrl={eyePhoto?.dataUrl}
                   consentFlashPhoto={consentFlashPhoto}
-                  onCommitRecord={() => { void handleCommitRecord(); }}
-                  onProceedToDatabase={() => {
+                                    onProceedToDatabase={() => {
                     setAdminPanel(isAdminSession ? 'dashboard' : 'records');
                     setAdminOpen(true);
                   }}
@@ -2389,31 +2399,6 @@ export default function App() {
           </div>
         </div>
       )}
-
-      {/* ---------- Native bottom tab bar (mobile) ---------- */}
-      <nav className="bottom-tabs" aria-label="خطوات الفحص">
-        {CLINICAL_STEPS.map((step) => {
-          const StepIcon = step.icon;
-          const isActive = activeTab === step.id;
-          const isDone = stepCompleted[step.id];
-          return (
-            <button
-              key={step.id}
-              type="button"
-              className={`bottom-tab${isActive ? ' is-active' : ''}${isDone ? ' is-done' : ''}`}
-              onClick={() => navigateToTab(step.id)}
-              aria-current={isActive ? 'page' : undefined}
-              aria-label={`${step.num}. ${step.tabLabel}`}
-            >
-              <span className="bottom-tab__icon" aria-hidden="true">
-                {isDone && !isActive ? <Check size={17} /> : <StepIcon size={19} />}
-              </span>
-              <span className="bottom-tab__label">{step.num}. {step.tabLabel}</span>
-              {isActive && <span className="bottom-tab__indicator" aria-hidden="true" />}
-            </button>
-          );
-        })}
-      </nav>
 
       {adminOpen && (
         <div className="admin-drawer-overlay" onClick={() => setAdminOpen(false)}>

@@ -24,7 +24,6 @@ interface AdaptiveAcuityProps {
   smartExaminerLocked: boolean;
   onSmartTestStarted: (eye: 'OD' | 'OS') => void;
   onSmartTestCompleted: () => void;
-  onProceedToBiometry: () => void;
   chartMode: ChartMode;
   onChartModeChange: (mode: ChartMode) => void;
 }
@@ -86,7 +85,6 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
   smartExaminerLocked,
   onSmartTestStarted,
   onSmartTestCompleted,
-  onProceedToBiometry,
   chartMode,
   onChartModeChange,
 }) => {
@@ -510,7 +508,7 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
       {/* Top bar */}
       {!clinicalFullscreen && (
       <header className="acuity-header flex items-center justify-between px-4 py-3 border-b border-white/10">
-        <div className="flex items-center gap-3">
+        <div className="acuity-header__lead flex items-center gap-3">
           <span className="pill flex items-center gap-1.5 bg-white/10 px-3 py-1.5 rounded-full text-sm font-semibold">
             <Eye size={14} /> {eyeLabel}
           </span>
@@ -518,7 +516,7 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
             خطوة {Math.min(stepIndex + 1, SNELLEN_LADDER.length)} / {SNELLEN_LADDER.length}
           </span>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="acuity-header__actions flex items-center gap-2">
           {/* Mandatory 2-minute accommodative washout; non-blocking helper for the nursing team. */}
           <WashoutTimer variant="dark" />
           <button
@@ -534,6 +532,8 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
             onClick={() => setClinicalFullscreen((value) => !value)}
             className="acuity-fullscreen-toggle"
             aria-pressed={clinicalFullscreen}
+            aria-label={clinicalFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
+            title={clinicalFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
           >
             <Maximize2 size={15} aria-hidden="true" />
             <span>ملء الشاشة</span>
@@ -556,14 +556,7 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
             <h2 className="text-2xl font-extrabold">اكتمل فحص العينين</h2>
             <p className="mt-2 text-sm text-white/60">اليمنى OD: {smartOd || '—'} · اليسرى OS: {smartOs || '—'}</p>
             <p className="mt-1 text-xs text-white/45">فُحصت كل عين على حدة بالترتيب: OD ثم OS.</p>
-            <button
-              type="button"
-              onClick={onProceedToBiometry}
-              style={{ color: '#000', backgroundColor: '#fff' }}
-              className="mt-6 px-4 py-2 rounded-lg font-bold"
-            >
-              الانتقال إلى فحص العين
-            </button>
+            <p className="mt-3 text-xs text-white/55">استخدم زر المتابعة أدناه للانتقال إلى فحص صورة العين.</p>
           </div>
         </div>
       ) : awaitingStart ? (

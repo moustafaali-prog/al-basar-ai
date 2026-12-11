@@ -619,17 +619,17 @@ export const RegistrationAndPaperStation: React.FC<RegistrationProps> = ({
                   بالكود فقط
                 </span>
               </label>
-              <div className="flex gap-2">
-                <input id="child-id" type="text" value={childId} onChange={e=>setChildId(e.target.value)} className="m3-input m3-input--mono flex-1 text-lg" placeholder="BAB-101" />
-                <button type="button" onClick={onGenerateNextId} className="m3-btn m3-btn--outline">
+              <div className="child-code-row">
+                <input id="child-id" type="text" value={childId} onChange={e=>setChildId(e.target.value)} className="m3-input m3-input--mono child-code-row__input" placeholder="BAB-101" />
+                <button type="button" onClick={onGenerateNextId} className="m3-btn m3-btn--outline child-code-row__action">
                   <RefreshCw size={15} />
                   كود تلقائي
                 </button>
-                <button type="button" onClick={() => setIsHandoffOpen(true)} className="m3-btn m3-btn--outline" aria-label="إنشاء رمز تسليم للتلميذ">
+                <button type="button" onClick={() => setIsHandoffOpen(true)} className="m3-btn m3-btn--outline child-code-row__action" aria-label="إنشاء رمز تسليم للتلميذ">
                   <QrCode size={16} />
                   رمز التسليم
                 </button>
-                <button type="button" onClick={openQRScanner} className="m3-btn m3-btn--primary">
+                <button type="button" onClick={openQRScanner} className="m3-btn m3-btn--primary child-code-row__action child-code-row__action--primary">
                   <QrCode size={16} />
                   مسح QR
                 </button>

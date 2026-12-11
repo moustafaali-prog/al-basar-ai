@@ -4,7 +4,6 @@ import {
   AlertCircle,
   Camera,
   CheckCircle2,
-  ChevronDown,
   Crosshair,
   Eye,
   RefreshCw,
@@ -341,7 +340,6 @@ interface OcularBiometryProps {
   onEyePhotoCaptured?: (photo: { blob: Blob; dataUrl: string }) => void;
   /** IRB Option A: `0` skips the camera entirely (no flash-photo consent). */
   consentFlashPhoto?: 0 | 1;
-  onProceedToCDSS: () => void;
 }
 
 interface AuditPointSet {
@@ -545,7 +543,6 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
   setExternalEyeScreened,
   onEyePhotoCaptured,
   consentFlashPhoto = 1,
-  onProceedToCDSS,
 }) => {
   const { notify } = useFeedback();
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -2141,11 +2138,6 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
             {hirschbergRecorded && mrd1Recorded && triageOcularFlag === 3 && 'اشتباه حَوَل مع تدلي جفن — يحتاج تقييماً.'}
           </span>
         </div>
-
-        <button type="button" onClick={onProceedToCDSS} className="m3-btn m3-btn--primary m3-btn--block mt-3">
-          المتابعة إلى التحليل
-          <ChevronDown size={16} className="-rotate-90" aria-hidden="true" />
-        </button>
       </section>
     </div>
   );

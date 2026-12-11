@@ -149,7 +149,7 @@ async function captureMainFlow(browser) {
   await page.evaluate(() => window.scrollTo(0, 0));
   await capture(page, 'step2-completed');
 
-  await page.getByRole('button', { name: /الانتقال إلى فحص العين/ }).click();
+  await page.getByRole('button', { name: /متابعة إلى فحص العين/ }).click();
   await page.locator('.capture-stage').waitFor({ state: 'visible', timeout: 15_000 });
   await page.waitForTimeout(300);
   await page.evaluate(() => window.scrollTo(0, 0));
@@ -172,7 +172,7 @@ async function captureMainFlow(browser) {
   // the explicit healthy-external-eye confirmation.
   await page.locator('.clinical-preset').filter({ hasText: 'طبيعي مبدئياً' }).click();
   await page.locator('.external-gate-pass').click();
-  await page.getByRole('button', { name: /المتابعة إلى التحليل السريري/ }).click();
+  await page.getByRole('button', { name: /^عرض النتيجة$/ }).click();
   await page.locator('.result-stage').waitFor({ state: 'visible', timeout: 15_000 });
   await page.waitForTimeout(350);
   await page.evaluate(() => window.scrollTo(0, 0));
