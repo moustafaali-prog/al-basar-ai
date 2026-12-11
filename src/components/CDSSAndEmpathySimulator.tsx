@@ -6,15 +6,14 @@ import {
   ClipboardList,
   Download,
   Eye,
-  Save,
   ShieldCheck,
-  Sparkles,
 } from 'lucide-react';
 import {
   UNTTESTABLE_LOGMAR,
   classifyClinicalDecision,
   isValidLogmar,
   snellenToLogmar,
+  worseEyeLogMAR,
 } from '../utils/acuityMath';
 import { WHOPreScreenDraft } from '../types';
 
@@ -335,13 +334,9 @@ export const CDSSAndEmpathySimulator: React.FC<CDSSProps> = ({
     !biometrySatisfied ? 'توثيق قياسات العين' : '',
   ].filter(Boolean);
 
-  const bannerTitle = tone === 'pass'
-    ? 'اجتياز — بصر سليم'
-    : tone === 'urgent'
-      ? 'أولوية عاجلة (48 ساعة — مقترح محلي)'
-      : tone === 'warn'
-        ? 'إحالة — مراجعة المركز الصحي'
-        : 'النتيجة غير مكتملة';
+  const worseSmart = worseEyeLogMAR(odLog, osLog);
+  const blurTier = worseSmart === null ? 1 : worseSmart >= 0.30 ? 3 : worseSmart >= 0.20 ? 2 : 1;
+  const blurTierLabel = blurTier === 3 ? 'ضباب شديد' : blurTier === 2 ? 'ضباب متوسط' : 'ضباب خفيف';
 
   const verdictLabel = decision.referralCode === 1
     ? 'إحالة · REFER'
@@ -355,31 +350,33 @@ export const CDSSAndEmpathySimulator: React.FC<CDSSProps> = ({
         <div className={`result-hero result-hero--${tone}`} role="status" aria-live="polite">
           <div className="result-hero__top">
             <span className="result-hero__icon" aria-hidden="true">
-              <VerdictIcon size={38} />
+              <VerdictIcon size={46} />
             </span>
             <div className="result-hero__copy">
-              <span className="result-hero__eyebrow">{verdictLabel} · {recordCode}</span>
-              <h1>{bannerTitle}</h1>
-              <p>{verdict.subtitle}</p>
+              <span className="result-hero__eyebrow">{verdictLabel}</span>
+              <h1>{verdict.title}</h1>
             </div>
           </div>
 
-          <div className="result-hero__metrics">
-            <div><small>العين اليمنى OD</small><strong>{activeOd}</strong></div>
-            <div><small>العين اليسرى OS</small><strong>{activeOs}</strong></div>
-            <div><small>أسوأ عين</small><strong>{worstSnellen}</strong></div>
-            <div><small>Hirschberg</small><strong>{hirschbergRecorded ? `${hirschbergMM.toFixed(2)} mm` : '—'}</strong></div>
-            <div><small>MRD₁</small><strong>{mrd1Recorded ? `${mrd1MM.toFixed(1)} mm` : '—'}</strong></div>
+          <div className="result-hero__eyes">
+            <div><small>OD</small><strong>{activeOd}</strong></div>
+            <div><small>OS</small><strong>{activeOs}</strong></div>
+            <span className={`result-hero__tier is-tier-${blurTier}`} title={blurTierLabel}>
+              Blur Tier {blurTier}
+            </span>
           </div>
-
-          <p className="result-hero__detail">{decision.detailsAr}</p>
 
           <div className="result-hero__meta">
             <span className="pill">{recordCode}</span>
             {referralPHCC && (
               <span className="result-hero__phcc">
                 <ShieldCheck size={14} aria-hidden="true" />
-                المركز الصحي: {referralPHCC}
+                {referralPHCC}
+              </span>
+            )}
+            {!canCommit && (
+              <span className="pill pill--warn" title={`أكمل: ${missingRequirements.join('، ')}`}>
+                أكمل البيانات
               </span>
             )}
           </div>
@@ -388,17 +385,21 @@ export const CDSSAndEmpathySimulator: React.FC<CDSSProps> = ({
         {eyePhotoDataUrl && (
           <figure className="result-photo">
             <img src={eyePhotoDataUrl} alt="صورة العينين الملتقطة أثناء الفحص" />
-            <figcaption>
-              <Sparkles size={13} aria-hidden="true" />
-              صورة العين الملتقطة — محفوظة محلياً وتُرفع إلى حسابك عند المزامنة.
-            </figcaption>
           </figure>
         )}
 
         <div className="result-board">
           <div className="result-board__head">
-            <span><Eye size={18} aria-hidden="true" /> بطاقة السبورة للأم</span>
-            <small>محاكاة ما يراه الطفل</small>
+            <span><Eye size={17} aria-hidden="true" /> بطاقة السبورة</span>
+            <button
+              type="button"
+              onClick={downloadParentalCard}
+              className="icon-action icon-action--sm"
+              aria-label="تحميل بطاقة السبورة للأم"
+              title="تحميل البطاقة"
+            >
+              <Download size={18} aria-hidden="true" />
+            </button>
           </div>
           <div className="blackboard-frame">
             <canvas
@@ -409,54 +410,24 @@ export const CDSSAndEmpathySimulator: React.FC<CDSSProps> = ({
               role="img"
             />
           </div>
-          <p className="who-tips">
-            نصائح الرعاية البصرية: 90 دقيقة في الهواء الطلق يومياً (WHO 2025) · قاعدة 20-20-20 للراحة البصرية (توصية عامة)
-          </p>
         </div>
       </section>
 
-      <section className="nursing-card">
-        <h3>
-          <ClipboardList size={18} aria-hidden="true" />
-          إرشادات التمريض لولي الأمر
-        </h3>
-        <ul>
-          {NURSING_INSTRUCTIONS[tone].map((line) => (
-            <li key={line}>{line}</li>
-          ))}
-        </ul>
-      </section>
-
-      <div className="final-actions">
-        {/* The single save CTA lives in the persistent wizard action bar, so this
-            panel only reports readiness instead of duplicating the button. */}
-        <div className={`final-save-cta final-save-cta--status${canCommit ? ' is-ready' : ''}`} role="status">
-          <span className="final-save-cta__icon" aria-hidden="true">
-            {canCommit ? <CheckCircle2 size={24} /> : <Save size={24} />}
+      <details className="m3-details nursing-accordion">
+        <summary>
+          <span className="flex items-center gap-2">
+            <ClipboardList size={17} aria-hidden="true" />
+            إرشادات التمريض
           </span>
-          <span className="final-save-cta__copy">
-            <strong>{canCommit ? '💾 السجل جاهز للحفظ' : '⏳ أكمل البيانات المطلوبة'}</strong>
-            <small>{recordCode}</small>
-          </span>
+        </summary>
+        <div className="details-body">
+          <ul>
+            {NURSING_INSTRUCTIONS[tone].map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
         </div>
-        <p className="final-actions__guide">
-          استخدم زر «حفظ وانتقال للتلميذ التالي» في شريط الإجراءات أسفل الشاشة.
-        </p>
-        <button type="button" onClick={downloadParentalCard} className="final-download-btn">
-          <Download size={18} aria-hidden="true" />
-          📥 تحميل بطاقة السبورة للأم (PNG)
-        </button>
-        {!canCommit && (
-          <p className="final-actions__hint" role="status">
-            أكمل أولاً: {missingRequirements.join('، ')}. لا يمكن حفظ سجل غير مكتمل.
-          </p>
-        )}
-      </div>
-
-      <p className="field-hint result-disclaimer">
-        <ShieldCheck size={13} aria-hidden="true" />
-        العرض التوضيحي تقديري ولا يُستخدم للتشخيص، والقياس المعتمد هو ما سجله الفاحص.
-      </p>
+      </details>
     </div>
   );
 };

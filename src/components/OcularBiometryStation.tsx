@@ -8,9 +8,11 @@ import {
   Eye,
   RefreshCw,
   ShieldCheck,
+  SkipForward,
   Sliders,
   Sparkles,
   Upload,
+  X,
   Zap,
 } from 'lucide-react';
 import { convertHirschbergToPrism } from '../utils/acuityMath';
@@ -600,6 +602,8 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
   const [symptomRub, setSymptomRub] = useState(false);
   const [symptomClose, setSymptomClose] = useState(false);
   const [symptomHeadache, setSymptomHeadache] = useState(false);
+  /** Explicit no/yes gate: score 0 alone cannot tell "not asked" from "no signs". */
+  const [symptomGate, setSymptomGate] = useState<'NO' | 'YES' | null>(asthenopiaScore > 0 ? 'YES' : null);
 
   const [externalEyeGateAbnormal, setExternalEyeGateAbnormal] = useState(false);
 
@@ -1508,6 +1512,32 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
     setExternalEyeScreened(true);
   };
 
+  const clearSymptoms = () => {
+    setSymptomSquint(false);
+    setSymptomTilt(false);
+    setSymptomRub(false);
+    setSymptomClose(false);
+    setSymptomHeadache(false);
+    setSymptomGate('NO');
+  };
+
+  const toggleSymptom = (key: (typeof ASTHENOPIA_SIGNS)[number]['key']) => {
+    if (key === 'squint') setSymptomSquint((value) => !value);
+    if (key === 'tilt') setSymptomTilt((value) => !value);
+    if (key === 'rub') setSymptomRub((value) => !value);
+    if (key === 'close') setSymptomClose((value) => !value);
+    if (key === 'headache') setSymptomHeadache((value) => !value);
+    setSymptomGate('YES');
+  };
+
+  const symptomSelected = (key: (typeof ASTHENOPIA_SIGNS)[number]['key']): boolean => {
+    if (key === 'squint') return symptomSquint;
+    if (key === 'tilt') return symptomTilt;
+    if (key === 'rub') return symptomRub;
+    if (key === 'close') return symptomClose;
+    return symptomHeadache;
+  };
+
   const hasSuspicion = hirschbergRecorded && mrd1Recorded && (hirschbergMM >= 1.0 || mrd1MM < 2.5);
   const alignmentState = !hirschbergRecorded || !mrd1Recorded ? 'idle' : hasSuspicion ? 'warn' : 'pass';
   const prismDiopters = convertHirschbergToPrism(hirschbergMM);
@@ -1591,39 +1621,134 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
     );
   };
 
+  const renderExternalEyeGate = () => (
+    <div className="ocular-gate">
+      <span className="ocular-gate__label"><Eye size={15} aria-hidden="true" /> العين الخارجية</span>
+      <div className="choice-pills">
+        <button
+          type="button"
+          className="choice-pill"
+          data-tone="pass"
+          aria-pressed={externalEyeScreened && externalEyeFindings.length === 0 && !externalEyeGateAbnormal}
+          onClick={applyHealthyExternalEye}
+        >
+          <CheckCircle2 size={14} aria-hidden="true" /> سليمة
+        </button>
+        <button
+          type="button"
+          className="choice-pill"
+          data-tone="warn"
+          aria-pressed={externalEyeGateAbnormal}
+          onClick={() => {
+            setExternalEyeGateAbnormal(true);
+            setExternalEyeScreened(true);
+          }}
+        >
+          <AlertCircle size={14} aria-hidden="true" /> علامة
+        </button>
+      </div>
+    </div>
+  );
+
+  const renderExternalFindings = () => externalEyeGateAbnormal && (
+    <div className="external-gate-chips" role="group" aria-label="ملاحظات الفحص الخارجي">
+      {EYE_FINDINGS.map((finding) => {
+        const selected = externalEyeFindings.includes(finding.id);
+        return (
+          <button
+            key={finding.id}
+            type="button"
+            aria-pressed={selected}
+            onClick={() => toggleFinding(finding.id)}
+            className={`external-gate-chip external-gate-chip--${finding.tone}`}
+          >
+            <span>{finding.short}</span>
+            {selected && <CheckCircle2 size={16} aria-hidden="true" />}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  const renderSymptomGate = () => (
+    <div className="ocular-gate">
+      <span className="ocular-gate__label"><Sparkles size={15} aria-hidden="true" /> أعراض إجهاد</span>
+      <div className="choice-pills">
+        <button
+          type="button"
+          className="choice-pill"
+          data-tone="pass"
+          aria-pressed={symptomGate === 'NO'}
+          onClick={clearSymptoms}
+        >
+          لا
+        </button>
+        <button
+          type="button"
+          className="choice-pill"
+          data-tone="warn"
+          aria-pressed={symptomGate === 'YES'}
+          onClick={() => setSymptomGate('YES')}
+        >
+          نعم
+        </button>
+      </div>
+    </div>
+  );
+
+  const renderSymptomChips = () => symptomGate === 'YES' && (
+    <div className="symptom-chips" role="group" aria-label="أعراض الإجهاد البصري">
+      {ASTHENOPIA_SIGNS.map((item) => {
+        const selected = symptomSelected(item.key);
+        return (
+          <button
+            key={item.key}
+            type="button"
+            aria-pressed={selected}
+            onClick={() => toggleSymptom(item.key)}
+            className={`symptom-chip${selected ? ' is-active' : ''}`}
+          >
+            {item.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+
   return (
     <div className="ocular-layout">
       {consentFlashPhoto === 0 && (
         <section className="m3-card card-pad ocular-capture-card">
           <div className="card-head card-head--tight">
-            <div>
-              <h2 className="card-head__title">
-                <Eye size={20} aria-hidden="true" />
-                صورة العين — متخطاة
-              </h2>
-              <p className="card-head__sub">لم يُمنح إذن صورة العين بالفلاش (Consent_Flash_Photo = 0).</p>
-            </div>
-          </div>
-          <div className="ocular-status is-info" role="status">
-            <ShieldCheck size={16} aria-hidden="true" />
-            <span>
-              تُخطّى كاميرا الخطوة 3 ويُحفظ الانعكاس القرني وMRD₁ كـ«غير متاح».
-              تبقى قوائم فحص العين الخارجي والإجهاد البصري متاحة بالكامل.
+            <h2 className="card-head__title">
+              <Eye size={20} aria-hidden="true" />
+              فحص بلا تصوير
+            </h2>
+            <span className="pill pill--neutral">
+              <Camera size={13} aria-hidden="true" />
+              بدون تصوير
             </span>
           </div>
+          <div className="ocular-gates">
+            {renderExternalEyeGate()}
+            {renderSymptomGate()}
+          </div>
+          {renderExternalFindings()}
+          {renderSymptomChips()}
         </section>
       )}
 
       {consentFlashPhoto !== 0 && (
       <section className="m3-card card-pad ocular-capture-card">
         <div className="card-head card-head--tight">
-          <div>
-            <h2 className="card-head__title">
-              <Camera size={20} aria-hidden="true" />
-              صورة العين
-            </h2>
-            <p className="card-head__sub">عينان مفتوحتان، إضاءة موزعة، بدون انعكاس مباشر.</p>
-          </div>
+          <h2 className="card-head__title">
+            <Camera size={20} aria-hidden="true" />
+            صورة العين
+          </h2>
+          <span className="pill pill--neutral">
+            <ShieldCheck size={13} aria-hidden="true" />
+            محلي فقط
+          </span>
         </div>
 
         <div className={`capture-stage${cameraActive ? ' is-live' : ''}`}>
@@ -1704,18 +1829,20 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
               {cameraStarting ? (
                 <>
                   <span className="capture-spinner" aria-hidden="true" />
-                  <strong>جارٍ تشغيل الكاميرا…</strong>
-                  <span>انتظر لحظة حتى تظهر المعاينة.</span>
+                  <strong>تشغيل الكاميرا…</strong>
                 </>
               ) : (
                 <>
-                  <Camera size={42} aria-hidden="true" />
-                  <strong>{cameraError ? 'تعذر تشغيل الكاميرا' : 'جاهز لفحص العين'}</strong>
-                  <span>{cameraError || 'افتح الكاميرا أو ارفع صورة واضحة للعين.'}</span>
+                  <Camera size={38} aria-hidden="true" />
+                  <strong>{cameraError ? 'تعذر تشغيل الكاميرا' : 'التقط صورة العين'}</strong>
                   {cameraError && (
-                    <button type="button" className="m3-btn m3-btn--outline capture-retry" onClick={() => startCamera()}>
+                    <button
+                      type="button"
+                      className="m3-btn m3-btn--outline m3-btn--sm capture-retry"
+                      onClick={() => startCamera()}
+                      aria-label="إعادة المحاولة"
+                    >
                       <RefreshCw size={15} aria-hidden="true" />
-                      إعادة المحاولة
                     </button>
                   )}
                 </>
@@ -1725,142 +1852,125 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
         </div>
 
         {cameraActive && liveLowLight && (
-          <p className="capture-light-warning" role="status">
+          <span className="capture-light-warning" role="status">
             <Zap size={13} aria-hidden="true" />
-            الإضاءة منخفضة — قرّب الطفل من مصدر ضوء أو فعّل الفلاش.
-          </p>
+            إضاءة منخفضة
+          </span>
         )}
 
-        <div className="capture-actions">
+        <div className="capture-actions capture-actions--icons">
           <button
             type="button"
             onClick={() => (cameraActive ? void capturePhoto() : void startCamera())}
-            className={`m3-btn m3-btn--primary m3-btn--block${cameraActive && stabilityState === 'stable' && !burstActive ? ' capture-ready' : ''}`}
+            className={`capture-action capture-action--primary${cameraActive && stabilityState === 'stable' && !burstActive ? ' is-ready' : ''}`}
             disabled={cameraStarting || burstActive}
             aria-busy={burstActive}
+            aria-label={cameraActive ? 'التقاط الصورة' : 'فتح الكاميرا'}
           >
-            {burstActive ? <span className="capture-inline-spinner" aria-hidden="true" /> : <Camera size={20} aria-hidden="true" />}
-            {cameraStarting
-              ? 'جارٍ تشغيل الكاميرا…'
-              : cameraActive
-                ? burstActive
-                  ? 'جارٍ الالتقاط…'
-                  : 'التقاط الصورة'
-                : userImage
-                  ? 'إعادة التصوير'
-                  : 'فتح الكاميرا'}
+            {burstActive ? <span className="capture-inline-spinner" aria-hidden="true" /> : <Camera size={23} aria-hidden="true" />}
+            <span>{cameraStarting ? 'تشغيل…' : cameraActive ? 'التقاط' : 'الكاميرا'}</span>
           </button>
-
-          <div className="capture-actions__row">
-            <label className="m3-btn m3-btn--outline m3-btn--sm cursor-pointer">
-              <Camera size={16} aria-hidden="true" />
-              كاميرا الجهاز
-              <input type="file" accept="image/*" capture="environment" onChange={handleFileUpload} className="hidden" />
-            </label>
-            <label className="m3-btn m3-btn--outline m3-btn--sm cursor-pointer">
-              <Upload size={16} aria-hidden="true" />
-              رفع صورة
-              <input type="file" accept="image/*" onChange={handleFileUpload} className="hidden" />
-            </label>
-            {userImage && (
-              <button type="button" className="m3-btn m3-btn--outline m3-btn--sm" onClick={startManualMode}>
-                <Crosshair size={16} aria-hidden="true" />
-                تحديد يدوي
-              </button>
-            )}
-            {userImage && (
-              <button type="button" className="m3-btn m3-btn--ghost m3-btn--sm" onClick={resetImage}>
-                <RefreshCw size={16} aria-hidden="true" />
-                مسح
-              </button>
-            )}
-          </div>
+          <label className="capture-action" aria-label="كاميرا الجهاز">
+            <Camera size={22} aria-hidden="true" />
+            <span>كاميرا الجهاز</span>
+            <input type="file" accept="image/*" capture="environment" onChange={handleFileUpload} className="hidden" />
+          </label>
+          <label className="capture-action" aria-label="رفع صورة">
+            <Upload size={22} aria-hidden="true" />
+            <span>رفع صورة</span>
+            <input type="file" accept="image/*" onChange={handleFileUpload} className="hidden" />
+          </label>
         </div>
 
+        {userImage && (
+          <div className="capture-secondary-actions">
+            <button
+              type="button"
+              className="icon-action"
+              onClick={startManualMode}
+              aria-label="تحديد يدوي"
+              title="تحديد يدوي"
+            >
+              <Crosshair size={19} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="icon-action"
+              onClick={resetImage}
+              aria-label="مسح الصورة"
+              title="مسح الصورة"
+            >
+              <RefreshCw size={18} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
         {!cameraActive && userImage && captureEnhancement !== 'none' && (
-          <p className={`capture-exposure-note is-${captureEnhancement}`} role="status">
-            {captureEnhancement === 'enhanced' && (
-              <>
-                <Sparkles size={13} aria-hidden="true" />
-                حُسّنت إضاءة الصورة محلياً قبل التحليل.
-              </>
-            )}
-            {captureEnhancement === 'dark' && (
-              <>
-                <AlertCircle size={13} aria-hidden="true" />
-                الإضاءة ما زالت منخفضة — أعد التصوير بإضاءة أفضل أو فعّل الفلاش.
-              </>
-            )}
-            {captureEnhancement === 'overexposed' && (
-              <>
-                <AlertCircle size={13} aria-hidden="true" />
-                الإضاءة قوية — تجنّب الضوء المباشر لتقليل انعكاس الحدقة.
-              </>
-            )}
-          </p>
+          <span className={`capture-exposure-note is-${captureEnhancement}`} role="status">
+            {captureEnhancement === 'enhanced'
+              ? <><Sparkles size={13} aria-hidden="true" /> حُسّنت الإضاءة</>
+              : <><AlertCircle size={13} aria-hidden="true" /> {captureEnhancement === 'dark' ? 'إضاءة منخفضة' : 'إضاءة قوية'}</>}
+          </span>
         )}
 
         {userImage && manualMode && manualStep && (
-          <div className="manual-flow" role="status" aria-live="polite">
-            <div className="manual-flow__head">
-              <strong>تحديد يدوي</strong>
-              <span>{manualCompletedCount} / {MANUAL_LANDMARK_STEPS.length}</span>
-              <button type="button" className="manual-flow__cancel" onClick={cancelManualMode}>
-                إلغاء
-              </button>
-            </div>
-            <ol className="manual-flow__steps">
-              {MANUAL_LANDMARK_STEPS.map((step, index) => {
-                const done = Boolean(auditPoints[step.eye][step.type]);
-                const current = index === manualStepIndex;
-                return (
-                  <li
-                    key={`${step.eye}-${step.type}`}
-                    className={`manual-flow__step${done ? ' is-done' : ''}${current ? ' is-current' : ''}`}
-                  >
-                    <span className="manual-flow__num">{done ? '✓' : index + 1}</span>
-                    <span>{step.label}</span>
-                    {step.optional && <small>اختياري</small>}
-                  </li>
-                );
-              })}
-            </ol>
-            <p className="manual-flow__hint">
-              المس الصورة عند <strong>{manualStep.label}</strong>
-              {manualStep.optional && ' — أو تخطَّ هذه النقطة.'}
-            </p>
+          <div className="manual-flow-compact" role="status" aria-live="polite">
+            <span className="pill pill--neutral">
+              {manualCompletedCount}/{MANUAL_LANDMARK_STEPS.length}
+            </span>
+            <span className="manual-flow-compact__label">{manualStep.label}</span>
             {manualStep.optional && (
-              <button type="button" className="m3-btn m3-btn--ghost m3-btn--sm mt-2" onClick={skipManualStep}>
-                تخطي
+              <button
+                type="button"
+                className="icon-action icon-action--sm"
+                onClick={skipManualStep}
+                aria-label="تخطي"
+                title="تخطي"
+              >
+                <SkipForward size={16} aria-hidden="true" />
               </button>
             )}
+            <button
+              type="button"
+              className="icon-action icon-action--sm"
+              onClick={cancelManualMode}
+              aria-label="إلغاء التحديد اليدوي"
+              title="إلغاء"
+            >
+              <X size={16} aria-hidden="true" />
+            </button>
           </div>
         )}
 
         {qualityMessage ? (
-          <div className={`ocular-status is-${qualityState === 'clear' ? 'pass' : 'warn'}`} role="status">
-            <AlertCircle size={16} aria-hidden="true" />
-            <span>{qualityMessage}</span>
-          </div>
+          <span
+            className={`ocular-status is-${qualityState === 'clear' ? 'pass' : 'warn'}`}
+            role="status"
+            title={qualityMessage}
+          >
+            <AlertCircle size={15} aria-hidden="true" />
+            <span>{qualityState === 'blur' ? 'أعد التصوير — صورة غير واضحة' : qualityState === 'glare' ? 'انعكاس قوي' : 'جودة الصورة'}</span>
+          </span>
         ) : autoStatus !== 'idle' ? (
-          <div
+          <span
             className={`ocular-status is-${autoStatus === 'done' ? 'pass' : autoStatus === 'scanning' ? 'info' : 'warn'}`}
             role="status"
+            title={autoMessage || undefined}
           >
             {autoStatus === 'done'
-              ? <CheckCircle2 size={16} aria-hidden="true" />
+              ? <CheckCircle2 size={15} aria-hidden="true" />
               : autoStatus === 'scanning'
-                ? <Sparkles size={16} aria-hidden="true" />
-                : <AlertCircle size={16} aria-hidden="true" />}
-            <span>{autoStatus === 'scanning' ? 'جارٍ تحليل الصورة…' : autoMessage}</span>
-          </div>
+                ? <Sparkles size={15} aria-hidden="true" />
+                : <AlertCircle size={15} aria-hidden="true" />}
+            <span>{autoStatus === 'scanning' ? 'جارٍ التحليل…' : autoStatus === 'done' ? 'القياس جاهز' : 'راجع النقاط'}</span>
+          </span>
         ) : null}
 
         {userImage && analysis && (
           <div className="ocular-ai-readout" role="status" aria-live="polite">
             <span className="ocular-ai-readout__title">
               <Sparkles size={13} aria-hidden="true" />
-              تحليل ذكي محلي
+              تحليل محلي
             </span>
             {(['OD', 'OS'] as EyeKey[]).map((eye) => {
               const landmarks = analysis.landmarks[eye];
@@ -1876,147 +1986,51 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
                 </span>
               );
             })}
-            {((analysis.exposureEnhanced && captureEnhancement !== 'dark' && captureEnhancement !== 'overexposed')
-              || captureEnhancement === 'enhanced') && (
-              <span className="ocular-ai-readout__boost">حُسّنت الإضاءة</span>
-            )}
           </div>
         )}
-
-        <p className="field-hint mt-2 flex items-start gap-1.5">
-          <ShieldCheck size={13} aria-hidden="true" />
-          تحليل محلي بالكامل — لا تُرفع الصورة.
-        </p>
       </section>
       )}
 
       <section className="m3-card card-pad">
         <div className="card-head card-head--tight">
-          <div>
-            <h2 className="card-head__title">
-              <Eye size={20} aria-hidden="true" />
-              القياس
-            </h2>
-            <p className="card-head__sub">Hirschberg و MRD₁ من الصورة.</p>
-          </div>
+          <h2 className="card-head__title">
+            <Eye size={20} aria-hidden="true" />
+            القياس
+          </h2>
           <span className={`alignment-chip is-${alignmentState}`}>
             <Activity size={13} aria-hidden="true" />
             {alignmentState === 'pass' ? 'طبيعي' : alignmentState === 'warn' ? 'مراجعة' : 'بانتظار القياس'}
           </span>
         </div>
 
-        <div className="reading-grid mt-2">
-          <div className="reading-box">
-            <span>Hirschberg</span>
-            <strong>{hirschbergRecorded ? `${formatMM(hirschbergMM)} mm` : '—'}</strong>
-            <small>{hirschbergRecorded ? `${prismDiopters} PD تقديري` : 'بانتظار القياس'}</small>
-          </div>
-          <div className="reading-box">
-            <span>MRD₁</span>
-            <strong>{mrd1Recorded ? `${mrd1MM.toFixed(1)} mm` : '—'}</strong>
-            <small>{mrd1Recorded ? (mrd1MM < 2.5 ? 'اشتباه تدلي جفن' : 'ضمن الحدود') : 'بانتظار القياس'}</small>
-          </div>
-        </div>
-
-        <div className="ocular-external">
-          <button
-            type="button"
-            className={`ocular-external__pass${externalEyeScreened && externalEyeFindings.length === 0 && !externalEyeGateAbnormal ? ' is-active' : ''}`}
-            aria-pressed={externalEyeScreened && externalEyeFindings.length === 0 && !externalEyeGateAbnormal}
-            onClick={applyHealthyExternalEye}
-          >
-            <CheckCircle2 size={20} aria-hidden="true" />
-            <span>
-              <strong>العينان سليمتان ظاهرياً</strong>
-              <small>لا احمرار أو إفرازات</small>
-            </span>
-          </button>
-          <button
-            type="button"
-            className="m3-btn m3-btn--ghost m3-btn--sm"
-            aria-expanded={externalEyeGateAbnormal}
-            onClick={() => {
-              setExternalEyeGateAbnormal((open) => !open);
-              setExternalEyeScreened(true);
-            }}
-          >
-            ملاحظة غير طبيعية
-          </button>
-        </div>
-
-        {externalEyeGateAbnormal && (
-          <div className="external-gate-chips" role="group" aria-label="ملاحظات الفحص الخارجي">
-            {EYE_FINDINGS.map((finding) => {
-              const selected = externalEyeFindings.includes(finding.id);
-              return (
-                <button
-                  key={finding.id}
-                  type="button"
-                  aria-pressed={selected}
-                  onClick={() => toggleFinding(finding.id)}
-                  className={`external-gate-chip external-gate-chip--${finding.tone}`}
-                >
-                  <span>{finding.short}</span>
-                  {selected && <CheckCircle2 size={16} aria-hidden="true" />}
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        {externalEyeScreened && externalEyeFindings.length > 0 && (
-          <p className="external-gate-summary" role="status">
-            {externalEyeFindings.length} ملاحظة مسجلة.
-          </p>
-        )}
-
-        <details className="m3-details ocular-details">
-          <summary>
-            <span className="flex items-center gap-2">
-              <Sparkles size={15} aria-hidden="true" />
-              أعراض الإجهاد البصري
-            </span>
-            <span className="pill pill--neutral">{asthenopiaScore} / 5</span>
-          </summary>
-          <div className="details-body">
-            <div className="symptom-chips" role="group" aria-label="أعراض الإجهاد البصري">
-              {ASTHENOPIA_SIGNS.map((item) => {
-                const selected =
-                  (item.key === 'squint' && symptomSquint) ||
-                  (item.key === 'tilt' && symptomTilt) ||
-                  (item.key === 'rub' && symptomRub) ||
-                  (item.key === 'close' && symptomClose) ||
-                  (item.key === 'headache' && symptomHeadache);
-                const toggle = () => {
-                  if (item.key === 'squint') setSymptomSquint(!symptomSquint);
-                  if (item.key === 'tilt') setSymptomTilt(!symptomTilt);
-                  if (item.key === 'rub') setSymptomRub(!symptomRub);
-                  if (item.key === 'close') setSymptomClose(!symptomClose);
-                  if (item.key === 'headache') setSymptomHeadache(!symptomHeadache);
-                };
-                return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={toggle}
-                    className={`symptom-chip${selected ? ' is-active' : ''}`}
-                  >
-                    {item.label}
-                  </button>
-                );
-              })}
+        {consentFlashPhoto !== 0 && (
+          <div className="reading-grid mt-2">
+            <div className="reading-box">
+              <span>Hirschberg</span>
+              <strong>{hirschbergRecorded ? `${formatMM(hirschbergMM)} mm` : '—'}</strong>
+              <small>{hirschbergRecorded ? `${prismDiopters} PD تقديري` : 'بانتظار القياس'}</small>
+            </div>
+            <div className="reading-box">
+              <span>MRD₁</span>
+              <strong>{mrd1Recorded ? `${mrd1MM.toFixed(1)} mm` : '—'}</strong>
+              <small>{mrd1Recorded ? (mrd1MM < 2.5 ? 'اشتباه تدلي جفن' : 'ضمن الحدود') : 'بانتظار القياس'}</small>
             </div>
           </div>
-        </details>
+        )}
+
+        <div className="ocular-gates">
+          {renderExternalEyeGate()}
+          {renderSymptomGate()}
+        </div>
+        {renderExternalFindings()}
+        {renderSymptomChips()}
 
         <details className="m3-details ocular-details">
           <summary>
             <span className="flex items-center gap-2">
               <Sliders size={15} aria-hidden="true" />
-              قيم جاهزة وتعديل متقدم
+              قيم جاهزة
             </span>
-            <span className="text-[10px] font-semibold text-slate-400">للمراجع</span>
           </summary>
           <div className="details-body">
             <div className="clinical-presets__grid">
@@ -2100,7 +2114,6 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
                 <Sparkles size={14} aria-hidden="true" />
                 إعادة الكشف التلقائي
               </button>
-              <span className="field-hint">HVID = 11.7 مم</span>
             </div>
 
             <div className="slider-row">
@@ -2128,16 +2141,17 @@ export const OcularBiometryStation: React.FC<OcularBiometryProps> = ({
           </div>
         </details>
 
-        <div className={`ocular-status mt-3 is-${!hirschbergRecorded || !mrd1Recorded ? 'warn' : triageOcularFlag === 0 ? 'pass' : 'warn'}`}>
-          <ShieldCheck size={16} aria-hidden="true" />
-          <span>
-            {(!hirschbergRecorded || !mrd1Recorded) && 'أكمل القياس: التقط صورة أو حدد النقاط يدوياً.'}
-            {hirschbergRecorded && mrd1Recorded && triageOcularFlag === 0 && 'القياسات ضمن الحدود المبدئية.'}
-            {hirschbergRecorded && mrd1Recorded && triageOcularFlag === 1 && `اشتباه حَوَل — ${prismDiopters} PD تقديري.`}
-            {hirschbergRecorded && mrd1Recorded && triageOcularFlag === 2 && `MRD₁ منخفض (${mrd1MM.toFixed(1)} مم).`}
-            {hirschbergRecorded && mrd1Recorded && triageOcularFlag === 3 && 'اشتباه حَوَل مع تدلي جفن — يحتاج تقييماً.'}
-          </span>
-        </div>
+        {consentFlashPhoto !== 0 && hirschbergRecorded && mrd1Recorded && (
+          <div className={`ocular-status mt-3 is-${triageOcularFlag === 0 ? 'pass' : 'warn'}`}>
+            <ShieldCheck size={15} aria-hidden="true" />
+            <span>
+              {triageOcularFlag === 0 && 'القياسات ضمن الحدود.'}
+              {triageOcularFlag === 1 && `اشتباه حَوَل — ${prismDiopters} PD.`}
+              {triageOcularFlag === 2 && `MRD₁ منخفض (${mrd1MM.toFixed(1)} مم).`}
+              {triageOcularFlag === 3 && 'اشتباه حَوَل مع تدلي جفن.'}
+            </span>
+          </div>
+        )}
       </section>
     </div>
   );

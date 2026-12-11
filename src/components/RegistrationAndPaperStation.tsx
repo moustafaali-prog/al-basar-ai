@@ -1,6 +1,5 @@
 import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import {
-  AlertCircle,
   Camera,
   CheckCircle2,
   Clock,
@@ -97,7 +96,6 @@ interface RegistrationProps {
 
 interface YesNoPillsProps {
   label: string;
-  hint?: string;
   value: string;
   onChange: (value: string) => void;
   allowUnknown?: boolean;
@@ -106,17 +104,13 @@ interface YesNoPillsProps {
 
 const YesNoPills: React.FC<YesNoPillsProps> = ({
   label,
-  hint,
   value,
   onChange,
   allowUnknown = false,
   unknownLabel = 'لا أعلم',
 }) => (
   <div className="prescreen-row">
-    <div>
-      <div className="prescreen-row__label">{label}</div>
-      {hint && <div className="prescreen-row__hint">{hint}</div>}
-    </div>
+    <div className="prescreen-row__label">{label}</div>
     <div className="choice-pills">
       <button type="button" className="choice-pill" data-tone="pass" aria-pressed={value === 'YES'} onClick={() => onChange('YES')}>
         نعم
@@ -217,7 +211,6 @@ const PaperAcuityGrid: React.FC<PaperAcuityGridProps> = ({ label, value, onChang
             title={option}
           >
             <strong>{isUntestable ? '88' : option}</strong>
-            {isUntestable && <small>غير قابل للفحص</small>}
           </button>
         );
       })}
@@ -409,18 +402,18 @@ export const RegistrationAndPaperStation: React.FC<RegistrationProps> = ({
     setWHOPreScreen({ ...whoPreScreen, [key]: value });
   };
 
-  const healthyPreScreenApplied = parentalConsent === 1 && isHealthyPreScreen(whoPreScreen, wearsGlasses);
+  const preScreenGateHealthy = isHealthyPreScreen(whoPreScreen, wearsGlasses) && !preScreenOpen;
 
   /**
-   * Speed path for a well child: one tap records consent, assent, and all
-   * healthy WHO pre-screen answers. Every answer remains editable afterwards.
+   * One-tap well-child path: records assent and all healthy WHO pre-screen
+   * answers. Parental consent is left to its own explicit pill so the nurse
+   * never signs consent implicitly. Every answer stays editable.
    *
    * The spectacles answer is derived from the participant's own record so the
    * SPSS export can never contradict itself: a child recorded as wearing
    * glasses is marked "DISTANCE" spectacles, never "NONE".
    */
   const applyHealthyPreScreen = () => {
-    setParentalConsent(1);
     setWHOPreScreen({
       ...HEALTHY_PRE_SCREEN,
       spectacles: wearsGlasses === 1 ? 'DISTANCE' : 'NONE',
@@ -473,12 +466,14 @@ export const RegistrationAndPaperStation: React.FC<RegistrationProps> = ({
         >
           <span className="session-bar__pin" aria-hidden="true">📌</span>
           <span className="session-bar__text">
-            <strong>الجلسة الحالية:</strong>
+            <strong>الجلسة:</strong>
             <span className={schoolName ? '' : 'is-missing'}>{schoolName || 'لم تُضبط المدرسة'}</span>
-            <span className="session-bar__sep">|</span>
-            <span>الصف {gradeLevel || '—'}</span>
-            <span className="session-bar__sep">|</span>
-            <span>الفاحص: {examinerId || '—'}</span>
+            <span className="session-bar__sep">·</span>
+            <span>{schoolSector || 'القطاع —'}</span>
+            <span className="session-bar__sep">·</span>
+            <span>{referralPHCC || 'PHCC —'}</span>
+            <span className="session-bar__sep">·</span>
+            <span>الفاحص {examinerId || '—'}</span>
           </span>
           <span className="session-bar__change">{sessionPanelOpen ? 'إخفاء' : 'تغيير'}</span>
         </button>
@@ -537,12 +532,9 @@ export const RegistrationAndPaperStation: React.FC<RegistrationProps> = ({
                     className="m3-btn m3-btn--sm m3-btn--tonal"
                     title="تعمية ثنائية: سلّم الفحص الورقي إلى الفاحص الثاني"
                   >
-                    👥 تبديل مع الفاحص الثاني
+                    👥 الفاحص الثاني
                   </button>
                 )}
-                <p className="field-hint">
-                  تعمية ثنائية: يُسجَّل الفاحص الذي أجرى فحص لوح 6 أمتار بشكل منفصل.
-                </p>
               </div>
               <div className="field">
                 <label>الفاحص الثاني (للتعمية)</label>
@@ -554,9 +546,6 @@ export const RegistrationAndPaperStation: React.FC<RegistrationProps> = ({
                   disabled={identityLocked}
                   autoComplete="off"
                 />
-                <p className="field-hint">
-                  اتركه فارغاً إذا أُجري الفحص بفاحص واحد.
-                </p>
               </div>
               <div className="field">
                 <label>المركز الصحي التابع</label>
@@ -569,54 +558,34 @@ export const RegistrationAndPaperStation: React.FC<RegistrationProps> = ({
                 />
               </div>
             </div>
-            <p className="field-hint session-bar__hint">
-              تُحفظ تلقائياً وتُعاد للتلميذ التالي.
-              {identityLocked ? ' مقفلة أثناء الفحص.' : ''}
-            </p>
           </div>
         )}
       </section>
 
       <fieldset disabled={identityLocked} className="contents" aria-label="بيانات التلميذ">
         <section className="m3-card card-pad">
-          <div className="card-head">
-            <div>
-              <h2 className="card-head__title"><UserCheck size={20} aria-hidden="true" /> تسجيل سريع</h2>
-              <p className="card-head__sub">الخطوة 1 — تسجيل سريع</p>
-            </div>
+          <div className="card-head card-head--tight">
+            <h2 className="card-head__title"><UserCheck size={20} aria-hidden="true" /> التسجيل</h2>
           </div>
 
-          {!stationReady && (
-            <p className="field-hint mb-3">
-              أكمل بيانات المدرسة والقطاع وكود الفاحص والموافقة.
-            </p>
-          )}
-
           {scanSuccessMessage && (
-            <div className="notice notice--pass mb-4" role="status">
+            <div className="notice notice--pass mb-3" role="status">
               <CheckCircle2 size={17} aria-hidden="true" />
-              <span className="flex-1">{scanSuccessMessage}</span>
+              <span className="flex-1">تم مسح QR وتعبئة البيانات.</span>
               <button type="button" onClick={()=>setScanSuccessMessage(null)} className="text-xs font-bold underline">إخفاء</button>
-            </div>
-          )}
-
-          {parentalConsent !== 1 && (
-            <div className="notice notice--urgent mb-4" role="status">
-              <AlertCircle size={17} aria-hidden="true" />
-              <span>الموافقة الخطية لولي الأمر مطلوبة قبل بدء الفحص.</span>
             </div>
           )}
 
           <div className="space-y-5">
             <div>
               <label htmlFor="child-id" className="mb-2 flex items-center gap-2 font-semibold">
-                رقم/كود التلميذ
+                كود التلميذ
                 <span
                   className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-bold text-emerald-800"
                   title="لا يُجمع اسم التلميذ؛ يُستخدم الكود فقط"
                 >
                   <ShieldCheck size={13} aria-hidden="true" />
-                  بالكود فقط
+                  كود فقط
                 </span>
               </label>
               <div className="child-code-row">
@@ -634,32 +603,12 @@ export const RegistrationAndPaperStation: React.FC<RegistrationProps> = ({
                   مسح QR
                 </button>
               </div>
-              <div className="mt-3">
-                <label className="flex items-start gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    className="mt-1 h-4 w-4"
-                    checked={consentFlashPhoto === 1}
-                    disabled={parentalConsent !== 1}
-                    onChange={(e) => setConsentFlashPhoto(e.target.checked ? 1 : 0)}
-                  />
-                  <span>
-                    <span className="flex items-center gap-1 font-semibold">
-                      <Camera size={14} aria-hidden="true" />
-                      موافقة على صورة العين بالفلاش (Consent_Flash_Photo)
-                    </span>
-                    <span className="block text-xs text-slate-500">
-                      عند الإلغاء تُتخطى كاميرا الخطوة 3 وتُحفظ قياسات الانعكاس القرني وMRD₁ كـ«غير متاحة»، وتبقى قوائم فحص العين الخارجي والإجهاد البصري.
-                    </span>
-                  </span>
-                </label>
-              </div>
             </div>
 
             <div>
-              <label className="block mb-3 font-semibold">الصف الدراسي</label>
+              <label className="block mb-3 font-semibold">الصف</label>
               <div className="grade-chip-grid" role="group" aria-label="اختيار الصف الدراسي">
-                {GRADE_CHOICES.map(({ grade, age, label }) => (
+                {GRADE_CHOICES.map(({ grade, label }) => (
                   <button
                     key={grade}
                     type="button"
@@ -672,7 +621,6 @@ export const RegistrationAndPaperStation: React.FC<RegistrationProps> = ({
                     className="grade-chip"
                   >
                     <strong>{label}</strong>
-                    <small>افتراضي {age} سنوات</small>
                   </button>
                 ))}
               </div>
@@ -701,67 +649,79 @@ export const RegistrationAndPaperStation: React.FC<RegistrationProps> = ({
                 </div>
               </div>
               <div>
-                <label className="block mb-2 font-semibold">النظارة أثناء الفحص</label>
+                <label className="block mb-2 font-semibold">النظارة</label>
                 <div className="choice-pills choice-pills--lg">
                   <button type="button" className="choice-pill choice-pill--lg" aria-pressed={wearsGlasses === 0} onClick={() => setWearsGlasses(0)}>بدون نظارة UVA</button>
-                  <button type="button" className="choice-pill choice-pill--lg" aria-pressed={wearsGlasses === 1} onClick={() => setWearsGlasses(1)}>يرتدي نظارة PVA</button>
+                  <button type="button" className="choice-pill choice-pill--lg" aria-pressed={wearsGlasses === 1} onClick={() => setWearsGlasses(1)}>نظارة PVA</button>
                 </div>
               </div>
             </div>
 
-            <div>
-              <label className="block mb-2 font-semibold">موافقة ولي الأمر</label>
-              <div className="choice-pills choice-pills--lg">
-                <button type="button" className="choice-pill choice-pill--lg" data-tone="pass" aria-pressed={parentalConsent === 1} onClick={() => setParentalConsent(1)}>موجودة وموقعة ✅</button>
-                <button type="button" className="choice-pill choice-pill--lg" data-tone="warn" aria-pressed={parentalConsent === 0} onClick={() => setParentalConsent(0)}>غير موجودة</button>
+            <div className="consent-stack">
+              <div className="consent-row">
+                <span className="consent-row__label"><ShieldCheck size={16} aria-hidden="true" /> موافقة ولي الأمر</span>
+                <div className="choice-pills choice-pills--lg">
+                  <button type="button" className="choice-pill choice-pill--lg" data-tone="pass" aria-pressed={parentalConsent === 1} onClick={() => setParentalConsent(1)}>موجودة وموقعة ✅</button>
+                  <button type="button" className="choice-pill choice-pill--lg" data-tone="warn" aria-pressed={parentalConsent === 0} onClick={() => setParentalConsent(0)}>غير موجودة</button>
+                </div>
+              </div>
+              <div className="consent-row">
+                <span className="consent-row__label"><Camera size={16} aria-hidden="true" /> تصوير العين</span>
+                <div className="choice-pills choice-pills--lg">
+                  <button
+                    type="button"
+                    className="choice-pill choice-pill--lg"
+                    data-tone="pass"
+                    aria-pressed={consentFlashPhoto === 1}
+                    disabled={parentalConsent !== 1}
+                    onClick={() => setConsentFlashPhoto(1)}
+                  >
+                    مسموح
+                  </button>
+                  <button
+                    type="button"
+                    className="choice-pill choice-pill--lg"
+                    aria-pressed={consentFlashPhoto === 0}
+                    onClick={() => setConsentFlashPhoto(0)}
+                  >
+                    بدون
+                  </button>
+                </div>
               </div>
             </div>
 
             <div className="prescreen-block">
-              <div className="prescreen-block__head">
-                <div>
-                  <span className="eyebrow">WHO 2025 · قبل الفحص</span>
-                  <h3 className="section-title">الفرز الأولي</h3>
-                </div>
-                <button
-                  type="button"
-                  className="prescreen-edit-link"
-                  aria-expanded={preScreenOpen}
-                  onClick={() => setPreScreenOpen((open) => !open)}
-                >
-                  {preScreenOpen ? 'إخفاء الأسئلة' : 'تعديل الأسئلة الفردية'}
-                </button>
-              </div>
-
-              <button type="button" className="quick-pass-action" onClick={applyHealthyPreScreen}>
-                <CheckCircle2 size={22} aria-hidden="true" />
-                <span>
-                  <strong>✅ فحص قبلي سليم: موافقة متوفرة ولا توجد شكاوى مسبقة</strong>
-                  <small>تعبئة سريعة للموافقة والرضا وكل أسئلة الفرز — تبقى كل إجابة قابلة للتعديل.</small>
+              <div className="prescreen-gate">
+                <span className="prescreen-gate__label">
+                  <ShieldCheck size={17} aria-hidden="true" />
+                  علامات إنذار قبل الفحص؟
                 </span>
-              </button>
-
-              {whoPreScreen.childAssent === 'NO' && (
-                <div className="notice notice--warn assent-warning mt-2" role="alert">
-                  <AlertCircle size={18} aria-hidden="true" />
-                  <span>
-                    ⚠️ رفض الطفل الفحص — لا يُجبر الطفل على الفحص (وثّق الحالة وفق بروتوكول WHO 2025).
-                  </span>
+                <div className="choice-pills">
+                  <button
+                    type="button"
+                    className="choice-pill"
+                    data-tone="pass"
+                    aria-pressed={preScreenGateHealthy}
+                    onClick={applyHealthyPreScreen}
+                  >
+                    لا
+                  </button>
+                  <button
+                    type="button"
+                    className="choice-pill"
+                    data-tone="warn"
+                    aria-pressed={!preScreenGateHealthy && preScreenOpen}
+                    onClick={() => setPreScreenOpen(true)}
+                  >
+                    نعم
+                  </button>
                 </div>
-              )}
-
-              {healthyPreScreenApplied && (
-                <div className="notice notice--pass quick-pass-status" role="status">
-                  <CheckCircle2 size={16} aria-hidden="true" />
-                  <span>التعبئة السريعة مطبّقة: الموافقة متوفرة، الطفل موافق، ولا توجد شكاوى مسجلة.</span>
-                </div>
-              )}
+              </div>
 
               {preScreenOpen && (
                 <div className="prescreen-list">
                   <YesNoPills
                     label="موافقة الطفل على الفحص"
-                    hint="لا يُجرى الفحص إذا رفض الطفل"
                     value={whoPreScreen.childAssent}
                     onChange={(v) => setPreScreenValue('childAssent', v as any)}
                   />
@@ -808,14 +768,11 @@ export const RegistrationAndPaperStation: React.FC<RegistrationProps> = ({
                     allowUnknown
                   />
                   <div className="prescreen-row">
-                    <div>
-                      <div className="prescreen-row__label">النظارة المعتادة</div>
-                      <div className="prescreen-row__hint">تُسجّل كحالة تاريخية وفق WHO 2025</div>
-                    </div>
+                    <div className="prescreen-row__label">النظارة المعتادة</div>
                     <div className="choice-pills">
                       <button type="button" className="choice-pill" aria-pressed={whoPreScreen.spectacles === 'NONE'} onClick={() => setPreScreenValue('spectacles', 'NONE')}>لا يستخدم</button>
-                      <button type="button" className="choice-pill" aria-pressed={whoPreScreen.spectacles === 'DISTANCE'} onClick={() => setPreScreenValue('spectacles', 'DISTANCE')}>نظارة مسافة</button>
-                      <button type="button" className="choice-pill" aria-pressed={whoPreScreen.spectacles === 'NEAR'} onClick={() => setPreScreenValue('spectacles', 'NEAR')}>نظارة قريبة</button>
+                      <button type="button" className="choice-pill" aria-pressed={whoPreScreen.spectacles === 'DISTANCE'} onClick={() => setPreScreenValue('spectacles', 'DISTANCE')}>مسافة</button>
+                      <button type="button" className="choice-pill" aria-pressed={whoPreScreen.spectacles === 'NEAR'} onClick={() => setPreScreenValue('spectacles', 'NEAR')}>قريبة</button>
                       <button type="button" className="choice-pill" aria-pressed={whoPreScreen.spectacles === 'UNKNOWN'} onClick={() => setPreScreenValue('spectacles', 'UNKNOWN')}>لا أعلم</button>
                     </div>
                   </div>
@@ -827,13 +784,29 @@ export const RegistrationAndPaperStation: React.FC<RegistrationProps> = ({
       </fieldset>
 
       {showPaperStation && (
-        <section className="m3-card card-pad">
-          <h3 className="font-semibold mb-3 flex items-center gap-2"><Eye size={17}/> فحص الورقي المقارن (6m)</h3>
-          <div className="flex items-center gap-3 mb-3">
-            <span className={`timer-box ${timerRunning ? 'is-running' : ''}`}><Clock size={15}/>{paperTimeSec.toFixed(1)} ث</span>
-            <button type="button" onClick={togglePaperTimer} disabled={!stationReady} className={`m3-btn m3-btn--sm ${timerRunning ? 'm3-btn--danger' : 'm3-btn--primary'}`}>
-              {timerRunning ? <Square size={14}/> : <Play size={14}/>}
-              {timerRunning ? 'إيقاف المؤقت' : 'بدء المؤقت'}
+        <details className="m3-card card-pad paper-card" open>
+          <summary className="paper-card__summary">
+            <span className="paper-card__title"><Eye size={18} aria-hidden="true" /> فحص 6م</span>
+            <span className="paper-card__values">
+              <span>OD <strong>{paperOd || '—'}</strong></span>
+              <span>OS <strong>{paperOs || '—'}</strong></span>
+            </span>
+          </summary>
+          <div className="paper-card__toolbar">
+            <span className={`paper-timer${timerRunning ? ' is-running' : ''}`} role="timer" aria-live="off">
+              <Clock size={14} aria-hidden="true" />
+              <strong>{paperTimeSec.toFixed(1)}</strong>
+              <small>ث</small>
+            </span>
+            <button
+              type="button"
+              onClick={togglePaperTimer}
+              disabled={!stationReady}
+              className={`paper-timer-btn${timerRunning ? ' is-running' : ''}`}
+              aria-label={timerRunning ? 'إيقاف مؤقت فحص 6م' : 'بدء مؤقت فحص 6م'}
+              title={timerRunning ? 'إيقاف المؤقت' : 'بدء المؤقت'}
+            >
+              {timerRunning ? <Square size={17} aria-hidden="true" /> : <Play size={17} aria-hidden="true" />}
             </button>
           </div>
           <div className="paper-eyes">
@@ -850,23 +823,12 @@ export const RegistrationAndPaperStation: React.FC<RegistrationProps> = ({
               disabled={!stationReady}
             />
           </div>
-          {!paperStationStarted && (
-            <p className="field-hint mt-2">المؤقت يبدأ تلقائياً عند أول اختيار لخط حدة البصر.</p>
-          )}
-          <p className="field-hint mt-2">
-            حد الإحالة: 6/12 (LogMAR ≥ 0.30) — الرمز 88 يُحال وجوباً.
-          </p>
-        </section>
+        </details>
       )}
 
       {/* Mandatory 2-minute accommodative washout between Station 1 and Station 2. */}
-      <div className="m3-card card-pad flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-        <div>
-          <div className="font-semibold text-sm">⏱️ راحة بصرية بين المحطتين</div>
-          <div className="text-xs text-[var(--m3-muted)] mt-0.5">
-            دقيقتان لاسترخاء التكيّف (المؤقت إرشادي ولا يمنع المتابعة).
-          </div>
-        </div>
+      <div className="m3-card card-pad washout-card">
+        <span className="washout-card__label"><Clock size={17} aria-hidden="true" /> راحة بصرية 2د</span>
         <WashoutTimer variant="light" />
       </div>
 

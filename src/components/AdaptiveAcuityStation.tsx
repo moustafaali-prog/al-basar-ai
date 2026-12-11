@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { AlertTriangle, Eye, Maximize2, Minimize2 } from 'lucide-react';
+import { AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Eye, Maximize2, Minimize2 } from 'lucide-react';
 import { CalibrationData } from '../types';
 import { SNELLEN_LADDER, UNTESTABLE_ACUITY_LABEL, getOptotypePixelSize } from '../utils/acuityMath';
 import { useFeedback } from './FeedbackProvider';
@@ -37,7 +37,6 @@ const HOTV_LETTERS = ['H', 'O', 'T', 'V'] as const;
  * is the last line that was actually completed — not a skipped fast-track
  * approximation. Four-alternative guessing passes a line by chance only ~5%.
  */
-const OPTOTYPES_PER_LINE = 4;
 const CORRECT_TO_PASS_LINE = 3;
 const WRONG_TO_FAIL_LINE = 2;
 
@@ -426,8 +425,6 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
   const currentStep = SNELLEN_LADDER[stepIndex];
   const renderedSizePx = getOptotypePixelSize(currentStep, calibration.pxPerMM, calibration.testingDistanceMeters ?? 2.0);
 
-  const eyeLabel = activeEye === 'OD' ? 'العين اليمنى · OD' : activeEye === 'OS' ? 'العين اليسرى · OS' : 'اكتمل';
-
   const cycleSwipeLetter = (direction: 1 | -1) => {
     const index = HOTV_LETTERS.indexOf(swipeLetter as (typeof HOTV_LETTERS)[number]);
     const nextIndex = (index + direction + HOTV_LETTERS.length) % HOTV_LETTERS.length;
@@ -509,23 +506,17 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
       {!clinicalFullscreen && (
       <header className="acuity-header flex items-center justify-between px-4 py-3 border-b border-white/10">
         <div className="acuity-header__lead flex items-center gap-3">
-          <span className="pill flex items-center gap-1.5 bg-white/10 px-3 py-1.5 rounded-full text-sm font-semibold">
-            <Eye size={14} /> {eyeLabel}
-          </span>
-          <span className="progress-pill bg-white/5 px-3 py-1.5 rounded-full text-xs">
-            خطوة {Math.min(stepIndex + 1, SNELLEN_LADDER.length)} / {SNELLEN_LADDER.length}
-          </span>
+          <WashoutTimer variant="dark" />
         </div>
         <div className="acuity-header__actions flex items-center gap-2">
-          {/* Mandatory 2-minute accommodative washout; non-blocking helper for the nursing team. */}
-          <WashoutTimer variant="dark" />
           <button
             type="button"
             onClick={() => onChartModeChange(mode === 'TUMBLING_E' ? 'HOTV' : 'TUMBLING_E')}
             disabled={smartExaminerLocked}
             className="px-3 py-1.5 rounded-full bg-white/10 text-xs font-bold disabled:opacity-40"
+            aria-label={mode === 'TUMBLING_E' ? 'التبديل إلى أحرف HOTV' : 'التبديل إلى حرف E'}
           >
-            {mode === 'TUMBLING_E' ? 'حرف E' : 'أحرف HOTV'}
+            {mode === 'TUMBLING_E' ? 'HOTV' : 'E'}
           </button>
           <button
             type="button"
@@ -535,8 +526,7 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
             aria-label={clinicalFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
             title={clinicalFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
           >
-            <Maximize2 size={15} aria-hidden="true" />
-            <span>ملء الشاشة</span>
+            <Maximize2 size={17} aria-hidden="true" />
           </button>
         </div>
       </header>
@@ -544,9 +534,14 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
 
       {/* Non-blocking calibration advisory (WHO 2025: optotype size needs a calibrated screen). */}
       {!clinicalFullscreen && !calibration.isCalibrated && (
-        <div className="acuity-calibration-badge" role="status" aria-live="polite">
+        <div
+          className="acuity-calibration-badge"
+          role="status"
+          aria-live="polite"
+          title="يُنصح بمعايرة شاشة هذا الهاتف من لوحة المشرف لدقة مقاس الحروف."
+        >
           <AlertTriangle size={13} aria-hidden="true" />
-          <span>⚠️ يُنصح بمعايرة شاشة هذا الهاتف من لوحة المشرف لدقة مقاس الحروف.</span>
+          <span>الشاشة غير معايرة</span>
         </div>
       )}
       {/* Setup / Completed */}
@@ -554,9 +549,7 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
         <div className="flex-1 grid place-items-center text-center p-8">
           <div>
             <h2 className="text-2xl font-extrabold">اكتمل فحص العينين</h2>
-            <p className="mt-2 text-sm text-white/60">اليمنى OD: {smartOd || '—'} · اليسرى OS: {smartOs || '—'}</p>
-            <p className="mt-1 text-xs text-white/45">فُحصت كل عين على حدة بالترتيب: OD ثم OS.</p>
-            <p className="mt-3 text-xs text-white/55">استخدم زر المتابعة أدناه للانتقال إلى فحص صورة العين.</p>
+            <p className="mt-2 text-sm text-white/60">OD {smartOd || '—'} · OS {smartOs || '—'}</p>
           </div>
         </div>
       ) : awaitingStart ? (
@@ -567,12 +560,10 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
               <Eye size={30} />
             </span>
             <span className="acuity-eye-step">العين 1 من 2 · OD</span>
-            <h2 className="acuity-start-card__title">👁️ ابدأ فحص العين اليمنى OD</h2>
-            <ul className="acuity-start-card__list">
-              <li>الطفل على بُعد <strong>{(calibration.testingDistanceMeters ?? 2.0).toFixed(1)} متر</strong>، والعين اليسرى مغطاة.</li>
-              <li>كل سطر يُقيَّم بـ {CORRECT_TO_PASS_LINE} إجابات صحيحة من {OPTOTYPES_PER_LINE} رموز قبل الانتقال إلى السطر الأصعب.</li>
-              <li>المس الشاشة: في وضع E باتجاه الفتحة، وفي وضع HOTV ربع الحرف (H O T V من اليسار).</li>
-            </ul>
+            <h2 className="acuity-start-card__title">ابدأ فحص OD</h2>
+            <p className="acuity-start-card__meta">
+              مسافة {(calibration.testingDistanceMeters ?? 2.0).toFixed(1)} م · غطِّ OS
+            </p>
             <button
               type="button"
               onClick={beginStation}
@@ -583,12 +574,12 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
 
             <div className="acuity-start-card__examiner-row">
               <label className="acuity-start-card__examiner-field">
-                <span>الفاحص في المحطة الرقمية</span>
+                <span>الفاحص</span>
                 <input
                   type="text"
                   value={smartExaminerId}
                   onChange={(event) => setSmartExaminerId(event.target.value)}
-                  placeholder="اسم/كود الفاحص"
+                  placeholder="اسم/كود"
                   disabled={smartExaminerLocked}
                   autoComplete="off"
                 />
@@ -600,7 +591,7 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
                   className="acuity-start-card__swap"
                   title="تعمية ثنائية: يسلم الفحص الرقمي إلى الفاحص الثاني"
                 >
-                  👥 تبديل مع الفاحص الثاني
+                  👥 الفاحص الثاني
                 </button>
               )}
             </div>
@@ -614,15 +605,13 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
               <Eye size={30} />
             </span>
             <span className="acuity-eye-step">العين 2 من 2 · OS</span>
-            <h2 className="acuity-start-card__title">انتقل إلى العين اليسرى OS</h2>
+            <h2 className="acuity-start-card__title">انتقل إلى OS</h2>
             <p className="acuity-switch-result">
-              نتيجة العين اليمنى OD: <strong>{smartOd || '—'}</strong>
+              OD: <strong>{smartOd || '—'}</strong>
             </p>
-            <ul className="acuity-start-card__list">
-              <li>غطِّ العين اليمنى بالكامل، ولا ترفع الغطاء أثناء فحص العين اليسرى.</li>
-              <li>تأكد أن العين اليسرى مفتوحة ومواجهة للشاشة على بُعد <strong>{(calibration.testingDistanceMeters ?? 2.0).toFixed(1)} متر</strong>.</li>
-              <li>سيبدأ فحص OS من السطر الأول، ويُسجَّل آخر سطر يجتازه الطفل فعلياً.</li>
-            </ul>
+            <p className="acuity-start-card__meta">
+              غطِّ OD · مسافة {(calibration.testingDistanceMeters ?? 2.0).toFixed(1)} م
+            </p>
             <button
               type="button"
               onClick={beginSecondEye}
@@ -642,9 +631,8 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
               onPointerUp={handleStagePointerUp}
               onPointerCancel={handleStagePointerCancel}
             >
-              {!clinicalFullscreen && (
               <div className="acuity-stage-hud">
-                <span className="acuity-hud-eye"><Eye size={13} aria-hidden="true" /> {eyeLabel}</span>
+                <span className="acuity-hud-eye"><Eye size={14} aria-hidden="true" /> {activeEye}</span>
                 <span
                   className="acuity-progress-dots"
                   aria-label={`تقدم القياس ${stepIndex + 1} من ${SNELLEN_LADDER.length}`}
@@ -656,11 +644,18 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
                     />
                   ))}
                 </span>
-                <span className="acuity-hud-mode">
-                  السطر {stepIndex + 1}/{SNELLEN_LADDER.length} · {correctCount}/{CORRECT_TO_PASS_LINE}
-                </span>
+                <button
+                  type="button"
+                  className="acuity-88-icon"
+                  onClick={recordUntestable}
+                  aria-label="رمز 88 — غير قابل للفحص، إحالة وجوبية"
+                  title="رمز 88 — غير قابل للفحص"
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onPointerUp={(event) => event.stopPropagation()}
+                >
+                  88
+                </button>
               </div>
-              )}
 
               {clinicalFullscreen && (
                 <button
@@ -673,16 +668,6 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
                 >
                   <Minimize2 size={18} aria-hidden="true" />
                 </button>
-              )}
-
-              {clinicalFullscreen && (
-                <div className="acuity-eye-badge" role="status" aria-live="polite">
-                  <Eye size={15} aria-hidden="true" />
-                  <strong>{activeEye === 'OD' ? 'العين اليمنى OD' : 'العين اليسرى OS'}</strong>
-                  <span className="acuity-eye-badge__line">
-                    السطر {stepIndex + 1}/{SNELLEN_LADDER.length} · {correctCount}/{CORRECT_TO_PASS_LINE}
-                  </span>
-                </div>
               )}
 
               <div
@@ -701,32 +686,12 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
                   </div>
                 )}
               </div>
-
-              {!clinicalFullscreen && (
-              <div className="acuity-stage-foot">
-                {mode === 'TUMBLING_E'
-                  ? 'اسحب على المسرح باتجاه فتحة E، أو استخدم الأزرار الكبيرة.'
-                  : swipeArmed
-                    ? `اخترت الحرف ${swipeLetter} — اسحب لأعلى للتأكيد، أو المس الزر مباشرة.`
-                    : 'اسحب يميناً/يساراً لاختيار الحرف ثم لأعلى للتأكيد، أو المس الحرف المطابق.'}
-              </div>
-              )}
             </div>
           </main>
 
           {/* Bottom Pad */}
           {!clinicalFullscreen && (
           <footer className="acuity-pad p-4 bg-neutral-950">
-            <button
-              type="button"
-              onClick={recordUntestable}
-              className="acuity-88-btn"
-              title="WHO 2025: طفل غير قابل للفحص = إحالة وجوبية (رمز 88)"
-            >
-              <AlertTriangle size={17} aria-hidden="true" />
-              ⚠️ الطفل غير متعاون (كود 88 — إحالة وجوبية)
-            </button>
-
             <div className="acuity-response-pad">
               {mode === 'HOTV' ? (
                 <div className="grid grid-cols-4 gap-3">
@@ -746,13 +711,21 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
               ) : (
                 <div className="grid grid-cols-3 gap-3">
                   <div />
-                  <button type="button" aria-label="أعلى" onClick={() => handleResponse(270)} style={{ color: '#000', fontSize: '2.5rem', lineHeight: 1 }} className="acuity-response-btn h-24 rounded-2xl bg-white">▲</button>
+                  <button type="button" aria-label="أعلى" onClick={() => handleResponse(270)} className="acuity-response-btn h-24 rounded-2xl bg-white text-slate-900">
+                    <ArrowUp size={40} strokeWidth={2.4} aria-hidden="true" />
+                  </button>
                   <div />
-                  <button type="button" aria-label="يسار" onClick={() => handleResponse(180)} style={{ color: '#000', fontSize: '2.5rem', lineHeight: 1 }} className="acuity-response-btn h-24 rounded-2xl bg-white">◀</button>
-                  <div className="h-24 grid place-items-center text-white/40 text-xs">اتجاه الفتحة</div>
-                  <button type="button" aria-label="يمين" onClick={() => handleResponse(0)} style={{ color: '#000', fontSize: '2.5rem', lineHeight: 1 }} className="acuity-response-btn h-24 rounded-2xl bg-white">▶</button>
+                  <button type="button" aria-label="يسار" onClick={() => handleResponse(180)} className="acuity-response-btn h-24 rounded-2xl bg-white text-slate-900">
+                    <ArrowLeft size={40} strokeWidth={2.4} aria-hidden="true" />
+                  </button>
                   <div />
-                  <button type="button" aria-label="أسفل" onClick={() => handleResponse(90)} style={{ color: '#000', fontSize: '2.5rem', lineHeight: 1 }} className="acuity-response-btn h-24 rounded-2xl bg-white">▼</button>
+                  <button type="button" aria-label="يمين" onClick={() => handleResponse(0)} className="acuity-response-btn h-24 rounded-2xl bg-white text-slate-900">
+                    <ArrowRight size={40} strokeWidth={2.4} aria-hidden="true" />
+                  </button>
+                  <div />
+                  <button type="button" aria-label="أسفل" onClick={() => handleResponse(90)} className="acuity-response-btn h-24 rounded-2xl bg-white text-slate-900">
+                    <ArrowDown size={40} strokeWidth={2.4} aria-hidden="true" />
+                  </button>
                   <div />
                 </div>
               )}

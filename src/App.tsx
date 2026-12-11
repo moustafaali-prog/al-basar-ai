@@ -1734,7 +1734,7 @@ export default function App() {
   const stepCompleted: Record<ClinicalStepId, boolean> = {
     protocol: Boolean(paperCompletedAt),
     acuity: Boolean(smartCompletedAt),
-    biometry: hirschbergRecorded && mrd1Recorded,
+    biometry: consentFlashPhoto === 0 ? externalEyeScreened : hirschbergRecorded && mrd1Recorded,
     cdss: false,
   };
 
@@ -1754,7 +1754,7 @@ export default function App() {
       : activeTab === 'acuity'
         ? !smartOd || !smartOs
         : activeTab === 'biometry'
-          ? !(hirschbergRecorded && mrd1Recorded)
+          ? !(consentFlashPhoto === 0 ? externalEyeScreened : hirschbergRecorded && mrd1Recorded)
           : activeTab === 'cdss'
             ? !paperOd || !paperOs || !smartOd || !smartOs || !hirschbergRecorded || !mrd1Recorded
             : false;
@@ -1806,108 +1806,7 @@ export default function App() {
         ? 'متابعة إلى فحص العين'
         : activeTab === 'biometry'
           ? 'عرض النتيجة'
-          : 'حفظ وانتقال للتلميذ التالي';
-
-  const coach = (() => {
-    const participant = childId.trim() || 'التلميذ الجديد';
-    const sequence = isDigitalFirst
-      ? 'رقمي (2م) ← ورقي (6م)'
-      : 'ورقي (6م) ← رقمي (2م)';
-
-    if (!childId.trim()) {
-      return {
-        tone: 'neutral',
-        title: 'الخطوة الحالية: ابدأ بتسجيل التلميذ',
-        body: 'اضغط «كود تلقائي» أو امسح QR ثم أكمل بيانات التلميذ.',
-      };
-    }
-
-    if (activeTab === 'protocol') {
-      if (isDigitalFirst && !smartCompletedAt) {
-        return {
-          tone: 'primary',
-          title: `الخطوة الحالية: ${participant} — المسار ${sequence}`,
-          body: 'أكّد الموافقة ثم ابدأ الفحص الرقمي (2م).',
-        };
-      }
-      if (isDigitalFirst && smartCompletedAt && !paperCompletedAt) {
-        return {
-          tone: 'warn',
-          title: `الخطوة الحالية: ${participant} — أكمل المحطة الورقية`,
-          body: 'انتهى الفحص الرقمي — ابدأ مؤقت المحطة الورقية.',
-        };
-      }
-      if (!paperCompletedAt) {
-        return {
-          tone: 'primary',
-          title: `الخطوة الحالية: ${participant} — المسار ${sequence}`,
-          body: 'ابدأ المؤقت وسجّل OD ثم OS.',
-        };
-      }
-      return {
-        tone: 'pass',
-        title: `الخطوة الحالية: ${participant} — المحطة الورقية مكتملة`,
-        body: 'اضغط «متابعة إلى فحص البصر».',
-      };
-    }
-
-    if (activeTab === 'acuity') {
-      if (!smartOd.trim()) {
-        return {
-          tone: 'primary',
-          title: `الخطوة الحالية: ${participant} — العين اليمنى OD`,
-          body: 'اعرض الرمز المناسب للصف وسجّل استجابة الطفل.',
-        };
-      }
-      if (!smartOs.trim()) {
-        return {
-          tone: 'primary',
-          title: `الخطوة الحالية: ${participant} — العين اليسرى OS`,
-          body: 'أكمل العين اليسرى دون الرجوع لنتيجة الورقية.',
-        };
-      }
-      if (!paperCompletedAt) {
-        return {
-          tone: 'warn',
-          title: `الخطوة الحالية: ${participant} — عد للمحطة الورقية`,
-          body: 'ارجع للخطوة 1 لإكمال المحطة الورقية.',
-        };
-      }
-      return {
-        tone: 'pass',
-        title: `الخطوة الحالية: ${participant} — اكتمل فحص النظر`,
-        body: 'اضغط «متابعة إلى فحص العين».',
-      };
-    }
-
-    if (activeTab === 'biometry') {
-      if (!hirschbergRecorded || !mrd1Recorded) {
-        return {
-          tone: 'primary',
-          title: `الخطوة الحالية: ${participant} — صورة العين والقياسات`,
-          body: 'افتح الكاميرا والتقط صورة أو المس توصية سريرية.',
-        };
-      }
-      if (!externalEyeScreened) {
-        return {
-          tone: 'warn',
-          title: `الخطوة الحالية: ${participant} — تأكيد العين الخارجية`,
-          body: 'أكد «العين الخارجية سليمة» أو سجّل الملاحظات.',
-        };
-      }
-      return {
-        tone: 'pass',
-        title: `الخطوة الحالية: ${participant} — جاهز للنتيجة`,
-        body: 'راجع القياسات ثم اعرض النتيجة.',
-      };
-    }
-
-    return {
-      tone: 'pass',
-      title: `الخطوة الحالية: ${participant} — النتيجة والحفظ`,
-      body: 'راجع النتيجة ثم احفظ السجل.',
-    };
-  })();
+          : 'حفظ والتالي';
 
   const gateActive = authGateMode && cloudLoginOpen;
 
@@ -1974,7 +1873,10 @@ export default function App() {
               {pendingSyncCount > 0 && (
                 <span className="icon-action__badge">{pendingSyncCount > 99 ? '99+' : pendingSyncCount}</span>
               )}
-              {!isOnline && <span className="icon-action__offline-dot" aria-hidden="true" />}
+              <span
+                className={`icon-action__status-dot${isOnline ? ' is-online' : ' is-offline'}`}
+                aria-hidden="true"
+              />
             </button>
 
             {/* 2 · Account: initials + lock / sign-out, or sign-in for a guest */}
@@ -2125,24 +2027,6 @@ export default function App() {
         inert={gateActive}
       >
           <> 
-            <div className="page-intro">
-              <div>
-                <div className="page-intro__eyebrow">الخطوة {activeClinicalStep?.num ?? 1} من 4</div>
-                <h1>{activeClinicalStep?.label ?? CLINICAL_STEPS[0].label}</h1>
-                <p>{activeClinicalStep?.description ?? CLINICAL_STEPS[0].description}</p>
-              </div>
-              <div className="count-pill" aria-live="polite">{records.length} سجل محفوظ</div>
-            </div>
-
-            <div className={`coach-banner coach-banner--${coach.tone}`} role="status" aria-live="polite">
-              <span className="coach-banner__icon" aria-hidden="true"><Sparkles size={19} /></span>
-              <div className="coach-banner__copy">
-                <strong>{coach.title}</strong>
-                <span>{coach.body}</span>
-              </div>
-              <span className="coach-banner__badge">خطوة {activeClinicalStep?.num ?? 1} / 4</span>
-            </div>
-
              <div className="station-content">
                <AppErrorBoundary area="المحطة">
                  <Suspense fallback={<LazyContentFallback label="جارٍ تجهيز المحطة…" />}>
@@ -2354,7 +2238,7 @@ export default function App() {
                 disabled={stepNextDisabled}
                 className={`m3-btn ${activeTab === 'cdss' ? 'm3-btn--pass' : 'm3-btn--primary'}`}
               >
-                {activeTab === 'cdss' ? 'حفظ الفحص' : nextLabel}
+                {activeTab === 'cdss' ? 'حفظ والتالي' : nextLabel}
                 <ChevronLeft size={18} aria-hidden="true" />
               </button>
             </div>

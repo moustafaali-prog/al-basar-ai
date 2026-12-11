@@ -392,7 +392,7 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
 
         <div className="qr-dialog__body">
           <div className="qr-viewport">
-            <video ref={videoRef} className="w-full h-full object-cover" muted playsInline />
+            <video ref={videoRef} className="w-full h-full object-cover" autoPlay muted playsInline />
             <canvas ref={canvasRef} className="hidden" />
 
             {isScanning && !hasCameraError && (

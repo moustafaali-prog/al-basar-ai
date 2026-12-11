@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Ruler, CreditCard, AlertTriangle, CheckCircle2, RotateCcw, Lock } from 'lucide-react';
+import { Ruler, CreditCard, AlertTriangle, CheckCircle2, RotateCcw, Lock, Minus, Plus } from 'lucide-react';
 import { CalibrationData } from '../types';
 import { SNELLEN_LADDER } from '../utils/acuityMath';
 
@@ -158,12 +158,7 @@ export const CalibrationModule: React.FC<CalibrationModuleProps> = ({
 
       <div className="notice notice--warn items-start mb-4">
         <AlertTriangle size={18} aria-hidden="true" />
-        <div>
-          <strong className="block font-extrabold">تحقق من الحجم على الجهاز المستخدم قبل جمع البيانات:</strong>
-          <p className="mt-1">
-            القيمة الافتراضية تقديرية وليست معايرة. ضع المرجع المادي المحدد أدناه أمام الشاشة واضبط العرض حتى يطابق طوله الفعلي. كرر ذلك بعد تغيير الجهاز أو إعدادات العرض.
-          </p>
-        </div>
+        <span className="font-extrabold">طابق المرجع المادي مع الشاشة قبل جمع البيانات.</span>
       </div>
 
       <div className="flex justify-center mb-4">
@@ -190,7 +185,6 @@ export const CalibrationModule: React.FC<CalibrationModuleProps> = ({
       </div>
 
       <div className="calibration-stage mb-3">
-        <p className="field-hint">ضع المرجع المادي هنا وطابق الحواف بدقة:</p>
         <div
           style={{ width: `${calibration.sliderPixelWidth}px` }}
           className="calibration-bar"
@@ -204,25 +198,26 @@ export const CalibrationModule: React.FC<CalibrationModuleProps> = ({
           </div>
           <span className="opacity-75" aria-hidden="true">▶</span>
         </div>
-        <p className="field-hint text-center">إذا كان المرجع أوسع من الشاشة، اسحبه أفقياً للمقارنة.</p>
       </div>
 
       <div className="flex items-center gap-2 flex-wrap justify-center mb-4">
         <button
           type="button"
           onClick={() => handleSliderChange(calibration.sliderPixelWidth - 1)}
-          className="m3-btn m3-btn--outline m3-btn--sm"
-          title="تقليص 1 بكسل"
+          className="icon-action icon-action--sm"
+          aria-label="تقليل العرض بكسل"
+          title="تقليل 1 بكسل"
         >
-          -1
+          <Minus size={16} aria-hidden="true" />
         </button>
         <button
           type="button"
           onClick={() => handleSliderChange(calibration.sliderPixelWidth + 1)}
-          className="m3-btn m3-btn--outline m3-btn--sm"
+          className="icon-action icon-action--sm"
+          aria-label="زيادة العرض بكسل"
           title="زيادة 1 بكسل"
         >
-          +1
+          <Plus size={16} aria-hidden="true" />
         </button>
         <button
           type="button"
@@ -230,7 +225,7 @@ export const CalibrationModule: React.FC<CalibrationModuleProps> = ({
           className="m3-btn m3-btn--ghost m3-btn--sm"
         >
           <RotateCcw size={13} aria-hidden="true" />
-          استخدام تقدير ابتدائي غير معاير
+          إعادة ضبط
         </button>
       </div>
 
@@ -315,10 +310,10 @@ export const CalibrationModule: React.FC<CalibrationModuleProps> = ({
           {calibration.isCalibrated ? <CheckCircle2 size={14} aria-hidden="true" /> : <AlertTriangle size={14} aria-hidden="true" />}
           {calibration.isCalibrated ? 'تم حفظ الضبط محلياً' : 'ضبط تقديري غير متحقق'}
         </span>
-        <span className="field-hint">
+        <span className="pill pill--neutral" dir="ltr">
           {calibration.lastCalibratedDate
-            ? `آخر ضبط: ${new Date(calibration.lastCalibratedDate).toLocaleString('ar-IQ')}`
-            : 'لا يوجد ضبط مادي مسجل'}
+            ? new Date(calibration.lastCalibratedDate).toLocaleString('ar-IQ')
+            : '—'}
         </span>
       </div>
     </section>

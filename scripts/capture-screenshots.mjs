@@ -113,16 +113,16 @@ async function captureMainFlow(browser) {
   await page.waitForTimeout(200);
 
   await fillSession(page, { childId: 'BAB-A4F-101', grade: 1 });
-  await scrollTo(page, page.getByText('تسجيل سريع', { exact: true }).first());
+  await scrollTo(page, page.getByText('التسجيل', { exact: true }).first());
   await capture(page, 'step1-registration');
 
-  // Expanded WHO pre-screen questions.
-  await page.getByRole('button', { name: 'تعديل الأسئلة الفردية', exact: true }).click();
+  // The single pre-screen gate: «نعم» expands the individual red-flag questions.
+  await page.getByRole('button', { name: 'نعم', exact: true }).click();
   await scrollTo(page, page.locator('.prescreen-list'));
   await capture(page, 'step1-prescreen');
 
-  // Fast healthy pre-screen fills consent, assent, and all negative answers.
-  await page.getByRole('button', { name: /فحص قبلي سليم/ }).click();
+  // «لا» applies the healthy WHO pre-screen answers in one tap.
+  await page.getByRole('button', { name: 'لا', exact: true }).first().click();
   await page.waitForTimeout(200);
 
   // Paper station: the first acuity choice starts the timer automatically.
@@ -130,7 +130,7 @@ async function captureMainFlow(browser) {
   const paperOs = page.locator('.paper-eye').filter({ hasText: 'العين اليسرى · OS' });
   await paperOd.getByRole('button', { name: '6/6', exact: true }).click();
   await paperOs.getByRole('button', { name: '6/6', exact: true }).click();
-  await scrollTo(page, page.getByText('فحص الورقي المقارن (6m)', { exact: true }));
+  await scrollTo(page, page.getByText('فحص 6م', { exact: true }));
   await capture(page, 'step1-paper');
 
   await page.getByRole('button', { name: /متابعة إلى فحص البصر/ }).click();
@@ -141,7 +141,7 @@ async function captureMainFlow(browser) {
   await capture(page, 'step2-acuity');
 
   // Capture the real 88 control in its active-station context.
-  await scrollTo(page, page.locator('.acuity-88-btn'));
+  await scrollTo(page, page.locator('.acuity-88-icon'));
   await capture(page, 'step2-code88');
 
   await completeHotv(page);
@@ -156,7 +156,7 @@ async function captureMainFlow(browser) {
   await capture(page, 'step3-biometry');
 
   // External findings: open the exact five-item list without selecting a finding.
-  const externalToggle = page.getByRole('button', { name: 'إضافة ملاحظة للفحص الخارجي غير الطبيعي' });
+  const externalToggle = page.getByRole('button', { name: 'علامة', exact: true });
   await scrollTo(page, externalToggle);
   await externalToggle.click();
   await page.waitForTimeout(200);
@@ -164,25 +164,27 @@ async function captureMainFlow(browser) {
   await capture(page, 'step3-external');
 
   // Asthenopia: the exact five symptoms and their current score.
-  const symptomsHeading = page.getByText('أعراض الإجهاد البصري', { exact: true });
-  await scrollTo(page, symptomsHeading);
+  const symptomsToggle = page.getByRole('button', { name: 'نعم', exact: true });
+  await scrollTo(page, symptomsToggle);
+  await symptomsToggle.click();
+  await scrollTo(page, page.locator('.symptom-chips'));
   await capture(page, 'step3-symptoms');
 
   // Complete the ocular station with the built-in measured normal preset and
   // the explicit healthy-external-eye confirmation.
   await page.locator('.clinical-preset').filter({ hasText: 'طبيعي مبدئياً' }).click();
-  await page.locator('.external-gate-pass').click();
+  await page.getByRole('button', { name: 'سليمة', exact: true }).click();
   await page.getByRole('button', { name: /^عرض النتيجة$/ }).click();
   await page.locator('.result-stage').waitFor({ state: 'visible', timeout: 15_000 });
   await page.waitForTimeout(350);
   await page.evaluate(() => window.scrollTo(0, 0));
   await capture(page, 'step4-result');
 
-  await scrollTo(page, page.getByText('محاكاة ما يراه الطفل', { exact: true }));
+  await scrollTo(page, page.getByText('بطاقة السبورة', { exact: true }));
   await capture(page, 'step4-blackboard');
 
   // Save the completed record to verify the full clinical path still commits.
-  await page.getByRole('button', { name: /حفظ السجل والانتقال للتلميذ التالي/ }).click();
+  await page.getByRole('button', { name: 'حفظ والتالي', exact: true }).click();
   await page.waitForTimeout(700);
   const savedCount = await page.evaluate(() =>
     JSON.parse(localStorage.getItem('albasar_master_records_v3') || '[]').length,
