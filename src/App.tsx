@@ -42,7 +42,9 @@ import {
   smartAcuityRefer6_12,
   smartAcuityRefer6_9_5,
   snellen6mRefer6_9_5,
+  snellenLabelToLogmar,
   snellenToLogmar,
+  UNTTESTABLE_LOGMAR,
   worseEyeLogMAR,
 } from './utils/acuityMath';
 import {
@@ -1256,18 +1258,36 @@ export default function App() {
       return;
     }
 
-    const odLog = snellenToLogmar(smartOd);
+    // For storage: Smart_LogMAR uses null for 88 (untestable), Paper_LogMAR uses raw LogMAR
+    // odLog/osLog preserve 88 for untestable detection in clinical decision logic
+    const odLog = snellenToLogmar(smartOd);       // raw: 88 → 88, else normal LogMAR or undefined
     const osLog = snellenToLogmar(smartOs);
     const pLogOd = snellenToLogmar(paperOd);
     const pLogOs = snellenToLogmar(paperOs);
 
+    // For CSV export: 88 (untestable) becomes null, not 88
+    const smartOdLogForCsv = snellenLabelToLogmar(smartOd);
+    const smartOsLogForCsv = snellenLabelToLogmar(smartOs);
+
     const round2 = (value: number | null | undefined): number | null =>
       typeof value === 'number' && Number.isFinite(value) ? +value.toFixed(2) : null;
 
-    // Inter-ocular difference is undefined when either eye is untestable/invalid.
+    // For storage: Smart_LogMAR stores null when 88 (untestable); for iod, use raw values
+    const smartOdLogForStorage = round2(odLog === UNTTESTABLE_LOGMAR ? null : odLog);
+    const smartOsLogForStorage = round2(osLog === UNTTESTABLE_LOGMAR ? null : osLog);
+
+    // Inter-ocular difference: null when either eye is 88 or invalid (use raw values)
     const iod = isValidLogmar(odLog) && isValidLogmar(osLog)
       ? round2(Math.abs(odLog - osLog))
       : null;
+
+    // Worse eye LogMAR for CSV (null when either eye is 88 or invalid)
+    const worseSmartForCsv = [smartOdLogForCsv, smartOsLogForCsv].filter(isValidLogmar);
+    const smartOdLogWorse = worseSmartForCsv.length === 2 ? Math.max(...worseSmartForCsv) : null;
+
+    // For Paper, 6/60 is a valid 1.00 LogMAR (not 88 sentinel)
+    const worsePaperForCsv = [pLogOd, pLogOs].filter(isValidLogmar);
+    const paperLogWorse = worsePaperForCsv.length === 2 ? Math.max(...worsePaperForCsv) : null;
 
     // Paper (6 m) referral is completely independent of the smart composite.
     const paperRef = paperReferral6_12(paperOd, paperOs);
@@ -1395,7 +1415,7 @@ export default function App() {
       Paper_LogMAR_OD: round2(pLogOd),
       Paper_Snellen_OS: paperOs,
       Paper_LogMAR_OS: round2(pLogOs),
-      Paper_LogMAR_Worse: round2(worseEyeLogMAR(pLogOd, pLogOs)),
+      Paper_LogMAR_Worse: round2(paperLogWorse),
       Paper_Time_Sec: paperTimeSec,
       Paper_Referral: paperRef,
       Paper_Untestable_Flag: paperUntestable ? 1 : 0,
@@ -1403,11 +1423,11 @@ export default function App() {
       Snellen6m_Refer_6_9_5: snellen6mRefer6_9_5(paperOd, paperOs),
       Smart_Snellen_OD: smartOd,
       Smart_Acuity_OD_Below_Test_Range: smartOd === 'أقل من 6/60',
-      Smart_LogMAR_OD: round2(odLog),
+      Smart_LogMAR_OD: smartOdLogForStorage,
       Smart_Snellen_OS: smartOs,
       Smart_Acuity_OS_Below_Test_Range: smartOs === 'أقل من 6/60',
-      Smart_LogMAR_OS: round2(osLog),
-      Smart_LogMAR_Worse: round2(worseEyeLogMAR(odLog, osLog)),
+      Smart_LogMAR_OS: smartOsLogForStorage,
+      Smart_LogMAR_Worse: round2(smartOdLogWorse),
       Smart_IOD_LogMAR: iod,
       Smart_Time_Sec: smartTimeSec,
       Smart_Acuity_Time_Sec: smartTimeSec,
@@ -1756,7 +1776,8 @@ export default function App() {
         : activeTab === 'biometry'
           ? !(consentFlashPhoto === 0 ? externalEyeScreened : hirschbergRecorded && mrd1Recorded)
           : activeTab === 'cdss'
-            ? !paperOd || !paperOs || !smartOd || !smartOs || !hirschbergRecorded || !mrd1Recorded
+            ? !paperOd || !paperOs || !smartOd || !smartOs
+              || (consentFlashPhoto !== 0 && (!hirschbergRecorded || !mrd1Recorded))
             : false;
 
   const handleWizardBack = () => {
@@ -1809,6 +1830,106 @@ export default function App() {
           : 'حفظ والتالي';
 
   const gateActive = authGateMode && cloudLoginOpen;
+
+  // PWA Update Logic (Prompt 4)
+  // Tracks whether a waiting service worker needs user action
+  const [pwaUpdateReady, setPwaUpdateReady] = useState(false);
+  const [waitingRegistration, setWaitingRegistration] = useState<ServiceWorkerRegistration | null>(null);
+  const pwaReloadingRef = useRef(false);
+
+  // hasUnsavedDraft tracks whether there's a draft with actual content
+  const hasUnsavedDraft = liveDraftRef.current !== null;
+
+  // Effect: Register SW and listen for updatefound (waiting state)
+  useEffect(() => {
+    if (!navigator.serviceWorker) return;
+    navigator.serviceWorker.getRegistration().then((registration) => {
+      if (!registration) return;
+      if (registration.waiting) {
+        setWaitingRegistration(registration);
+        setPwaUpdateReady(true);
+      }
+      registration.addEventListener('updatefound', () => {
+        const newWorker = registration.installing;
+        if (!newWorker) return;
+        newWorker.addEventListener('statechange', () => {
+          if (newWorker.state === 'installed') {
+            setWaitingRegistration(registration);
+            setPwaUpdateReady(true);
+          }
+        });
+      });
+    });
+  }, []);
+
+  // Effect: Handle controllerchange (SW took control after skipWaiting)
+  useEffect(() => {
+    if (!navigator.serviceWorker) return;
+    const handleControllerChange = () => {
+      if (pwaReloadingRef.current) return;
+      // Only reload if we're at idle Step 1 with no draft, or if user explicitly tapped update
+      window.location.reload();
+    };
+    navigator.serviceWorker.addEventListener('controllerchange', handleControllerChange);
+    return () => {
+      navigator.serviceWorker.removeEventListener('controllerchange', handleControllerChange);
+    };
+  }, []);
+
+  // Effect: visibilitychange → foreground: call registration.update()
+  useEffect(() => {
+    if (!navigator.serviceWorker || !isOnline) return;
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && isOnline) {
+        navigator.serviceWorker.getRegistration().then((registration) => {
+          if (registration) registration.update();
+        });
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [isOnline]);
+
+  // Effect: 30-minute interval update check (online only)
+  useEffect(() => {
+    if (!navigator.serviceWorker || !isOnline) return;
+    const interval = setInterval(() => {
+      navigator.serviceWorker.getRegistration().then((registration) => {
+        if (registration) registration.update();
+      });
+    }, 30 * 60 * 1000);
+    return () => clearInterval(interval);
+  }, [isOnline]);
+
+  // Effect: Auto-reload at idle Step 1 with no active draft
+  useEffect(() => {
+    if (!pwaUpdateReady || !waitingRegistration || !waitingRegistration.waiting) return;
+    if (activeTab !== 'protocol') return;
+    if (hasUnsavedDraft) return;
+    // Small delay to ensure UI settles
+    const timer = setTimeout(() => {
+      if (!hasUnsavedDraft && waitingRegistration?.waiting) {
+        waitingRegistration.waiting.postMessage({ type: 'SKIP_WAITING' });
+        pwaReloadingRef.current = true;
+        setPwaUpdateReady(false);
+      }
+    }, 1200);
+    return () => clearTimeout(timer);
+  }, [pwaUpdateReady, activeTab, hasUnsavedDraft]);
+
+  // Handle PWA update pill tap
+  const handlePwaUpdateNow = () => {
+    if (!waitingRegistration?.waiting) return;
+    // Auto-save draft before update if there is one
+    if (liveDraftRef.current) {
+      saveScreeningDraft(liveDraftRef.current);
+    }
+    waitingRegistration.waiting.postMessage({ type: 'SKIP_WAITING' });
+    pwaReloadingRef.current = true;
+    setPwaUpdateReady(false);
+  };
 
   return (
     <div
@@ -2542,6 +2663,19 @@ export default function App() {
             </div>
           </section>
         </div>
+      )}
+
+      {/* PWA Update Pill - bottom fixed, z ≤ 90 */}
+      {pwaUpdateReady && (
+        <button
+          type="button"
+          onClick={handlePwaUpdateNow}
+          className="pwa-update-pill"
+          aria-label="تحديث التطبيق الآن"
+        >
+          <RefreshCw size={14} aria-hidden="true" />
+          <span>تحديث جاهز — تحديث الآن</span>
+        </button>
       )}
 
       <footer className="app-footer">

@@ -166,6 +166,13 @@ export function snellenToLogmar(label: string | undefined | null): number | unde
   return LOGMAR_MAP[value] ?? (value === '6/9' ? 0.2 : undefined);
 }
 
+/** Converts a Snellen label to LogMAR, returning null for untestable or unknown labels.
+ * Used by App.tsx to store Smart_LogMAR_OD/OS (88 sentinel → null instead of 88). */
+export function snellenLabelToLogmar(label: string | undefined | null): number | null {
+  const v = snellenToLogmar(label);
+  return isValidLogmar(v) ? v : null;
+}
+
 /** Worst (largest) valid LogMAR across the supplied labels; `null` when none are valid. */
 function worstValidLogmarFromLabels(labels: Array<string | undefined | null>): number | null {
   const values = labels.map(snellenToLogmar).filter((value): value is number => isValidLogmar(value));
