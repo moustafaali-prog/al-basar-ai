@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Camera,
@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { UNTESTABLE_ACUITY_LABEL } from '../utils/acuityMath';
 import { defaultAgeForGrade, readSessionContext, writeSessionContext } from '../utils/sessionContext';
+import { buildHandoffToken } from '../utils/handoffToken';
 import { WashoutTimer } from './WashoutTimer';
 import type { ScannedStudentData } from './QRScannerModal';
 import type { WHOPreScreenDraft } from '../types';
@@ -21,6 +22,12 @@ import type { WHOPreScreenDraft } from '../types';
 const QRScannerModal = lazy(() =>
   import('./QRScannerModal').then(({ QRScannerModal }) => ({
     default: QRScannerModal,
+  })),
+);
+
+const StudentHandoffQrModal = lazy(() =>
+  import('./StudentHandoffQrModal').then(({ StudentHandoffQrModal }) => ({
+    default: StudentHandoffQrModal,
   })),
 );
 
@@ -80,6 +87,12 @@ interface RegistrationProps {
   onQRScannerOpenChange?: (open: boolean) => void;
   /** Incremented by the host app to force-close the scanner (hardware back button). */
   qrScannerCloseSignal?: number;
+  /** Non-identifying school code used by the purified hand-off token. */
+  schoolId?: string;
+  /** Optotype chart selected for the smart station (part of the hand-off token). */
+  chartMode?: 'HOTV' | 'TUMBLING_E';
+  /** Applies a chart mode received through a hand-off QR. */
+  onChartModeChange?: (mode: 'HOTV' | 'TUMBLING_E') => void;
 }
 
 interface YesNoPillsProps {
@@ -262,14 +275,36 @@ export const RegistrationAndPaperStation: React.FC<RegistrationProps> = ({
   onGenerateNextId,
   onQRScannerOpenChange,
   qrScannerCloseSignal,
+  schoolId = '',
+  chartMode = 'HOTV',
+  onChartModeChange,
 }) => {
   const [timerRunning, setTimerRunning] = useState(false);
   const [startTime, setStartTime] = useState(0);
   const [isQRScannerOpen, setIsQRScannerOpen] = useState(false);
   const [scanSuccessMessage, setScanSuccessMessage] = useState<string | null>(null);
   const [preScreenOpen, setPreScreenOpen] = useState(false);
+  const [isHandoffOpen, setIsHandoffOpen] = useState(false);
   const [sessionPanelOpen, setSessionPanelOpen] = useState(
     () => !schoolName || !schoolSector || !examinerId,
+  );
+
+  /**
+   * The purified hand-off token: study code + demographics only.
+   * It is rebuilt on every render so the QR always mirrors the form.
+   */
+  const handoffToken = useMemo(
+    () =>
+      buildHandoffToken({
+        childId,
+        schoolId,
+        ageYears,
+        ageMonths: ageYears * 12,
+        gender,
+        chartMode,
+        wearsGlasses,
+      }),
+    [childId, schoolId, ageYears, gender, chartMode, wearsGlasses],
   );
 
   /**
@@ -403,11 +438,17 @@ export const RegistrationAndPaperStation: React.FC<RegistrationProps> = ({
     if (data.parentalConsent !== undefined && !isNaN(data.parentalConsent)) setParentalConsent(data.parentalConsent);
     if (data.referralPHCC) setReferralPHCC(data.referralPHCC);
     if (data.examinerId) setExaminerId(data.examinerId);
+    // Purified hand-off token: demographics only (no clinical data is ever
+    // transferred by a hand-off QR).
+    if (data.wearsGlasses !== undefined && !isNaN(data.wearsGlasses)) setWearsGlasses(data.wearsGlasses);
+    if (data.chartMode) onChartModeChange?.(data.chartMode);
 
     const populatedFields: string[] = [];
     if (data.childId) populatedFields.push(`الكود: ${data.childId}`);
     if (data.schoolName) populatedFields.push(`المدرسة: ${data.schoolName}`);
     if (data.gradeLevel) populatedFields.push(`الصف: ${data.gradeLevel}`);
+    if (data.ageMonths !== undefined) populatedFields.push(`العمر: ${data.ageMonths} شهراً`);
+    if (data.wearsGlasses !== undefined) populatedFields.push(`النظارة: ${data.wearsGlasses === 1 ? 'نعم' : 'لا'}`);
 
     setScanSuccessMessage(
       populatedFields.length > 0
@@ -583,6 +624,10 @@ export const RegistrationAndPaperStation: React.FC<RegistrationProps> = ({
                 <button type="button" onClick={onGenerateNextId} className="m3-btn m3-btn--outline">
                   <RefreshCw size={15} />
                   كود تلقائي
+                </button>
+                <button type="button" onClick={() => setIsHandoffOpen(true)} className="m3-btn m3-btn--outline" aria-label="إنشاء رمز تسليم للتلميذ">
+                  <QrCode size={16} />
+                  رمز التسليم
                 </button>
                 <button type="button" onClick={openQRScanner} className="m3-btn m3-btn--primary">
                   <QrCode size={16} />
@@ -831,6 +876,16 @@ export const RegistrationAndPaperStation: React.FC<RegistrationProps> = ({
             isOpen
             onClose={closeQRScanner}
             onScanSuccess={handleQRScanSuccess}
+          />
+        </Suspense>
+      )}
+
+      {isHandoffOpen && (
+        <Suspense fallback={<div className="modal-loading" role="status"><div className="modal-loading__card">جارٍ توليد الرمز…</div></div>}>
+          <StudentHandoffQrModal
+            isOpen
+            onClose={() => setIsHandoffOpen(false)}
+            token={handoffToken}
           />
         </Suspense>
       )}

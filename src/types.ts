@@ -171,6 +171,105 @@ export interface StudentScreeningRecord {
   Gold_Standard_Masked?: 'YES' | 'NO' | 'UNKNOWN';
   /** Legacy field: IRB Option A no longer stores eye photos in Supabase (always null on write). */
   Eye_Photo_URL?: string;
+
+  /* ------------------------------------------------------------------ *
+   * Protocol v5.2 — provenance / environment (auto-captured)
+   * ------------------------------------------------------------------ */
+  /** Stable, non-identifying school code used for cluster analysis. */
+  School_ID?: string;
+  /** Device model (auto-detected, e.g. "Samsung SM-A125F"). */
+  Device_Model?: string;
+  /** Operating-system version (auto-detected). */
+  OS_Version?: string;
+  /** Browser version (auto-detected). */
+  Browser_Version?: string;
+  /** Application build label, e.g. "v5.2". */
+  App_Build_Version?: string;
+  /** Computer-vision engine label, e.g. "ocularImageAnalysis-v5.2-classical". */
+  CV_Engine_Version?: string;
+  /** Operator who performed the physical screen calibration. */
+  Calibration_Date_Operator?: string;
+  /** 1 when a valid physical calibration session backs this record. */
+  Calib_Session_Valid?: number;
+  /** Pixels per millimetre measured during calibration. */
+  Calib_pxPerMM?: number | null;
+  /** Testing distance in metres (2.0 m smart station / 6.0 m paper station). */
+  Testing_Dist_m?: number | null;
+  /** Ambient light in lux (optional environmental reading). */
+  Ambient_Lux?: number | null;
+  /** Screen luminance in cd/m² (optional environmental reading). */
+  Screen_Luminance_cd_m2?: number | null;
+  /** Screening coverage mode of the school session (FULL / PARTIAL). */
+  School_Coverage_Mode?: string;
+
+  /* ------------------------------------------------------------------ *
+   * Protocol v5.2 — consent / demographics / randomization
+   * ------------------------------------------------------------------ */
+  /** Age in months (derived from the selected age in years). */
+  Age_Months?: number;
+  /** Spectacle baseline before screening: NONE / DISTANCE / NEAR / UNKNOWN. */
+  Baseline_Spectacle_Source?: string;
+  /** Counterbalanced randomization block sequence (A/B). */
+  Random_Block_Seq?: string;
+  /** Examination period label for the AI-assisted screening wave. */
+  Exam_Period_AI?: string;
+  /** Optotype chart + age rule actually used at the smart station. */
+  Optotype_Chart_AgeRule?: string;
+
+  /* ------------------------------------------------------------------ *
+   * Protocol v5.2 — acuity / timers
+   * ------------------------------------------------------------------ */
+  /** Stopwatch seconds for the smart acuity station only (Step 2). */
+  Smart_Acuity_Time_Sec?: number;
+  /** Stopwatch seconds for smart acuity + ocular biometry (Steps 2 + 3). */
+  Smart_Total_Time_Sec?: number;
+
+  /* ------------------------------------------------------------------ *
+   * Protocol v5.2 — computer vision / triage
+   * ------------------------------------------------------------------ */
+  /** 1 when the CV reading flags strabismus (Hirschberg asymmetry). */
+  CV_Strabismus_Flag?: number;
+  /** 1 when the CV reading flags ptosis (low MRD₁). */
+  CV_Ptosis_Flag?: number;
+  /** Number of failed/repeated capture attempts before a usable photo. */
+  CV_Failure_Retry_Count?: number;
+  /** Simulated blur tier used in the counselling card (1 = mild, 3 = severe). */
+  Blur_Card_Tier?: number;
+
+  /* ------------------------------------------------------------------ *
+   * Protocol v5.2 — reference standard domains
+   * 0 = Negative, 1 = Positive, 2 = Indeterminate, 8 = N/A, 9 = Not verified
+   * ------------------------------------------------------------------ */
+  /** ID of the ophthalmologist who performed the reference examination. */
+  Ref_Specialist_ID?: string;
+  Ref_Target_Acuity_Refractive?: number;
+  Ref_Target_Strabismus?: number;
+  Ref_Target_Ptosis?: number;
+  Ref_Target_External_Eye?: number;
+
+  /* ------------------------------------------------------------------ *
+   * Protocol v5.2 — granular Visit-2 follow-up
+   * ------------------------------------------------------------------ */
+  /** 0 = did not attend, 1 = attended, 8 = N/A, 9 = not verified. */
+  FollowUp_Attendance_Status?: number;
+  /** 0 = none, 1 = public PHCC, 2 = private ophthalmologist, 3 = school nurse. */
+  FollowUp_Provider_Type?: number;
+  /** 1 when the diagnostic work-up was completed. */
+  FollowUp_Diagnostic_Done?: number;
+  /** 1 when the child was lost to follow-up (transfer/dropout). */
+  FollowUp_Transfer_Dropout_Flag?: number;
+  /** Number of documented phone contact attempts. */
+  FollowUp_Phone_Attempts?: number;
+  /** 1 when the Tier-2 cycloplegic refraction was performed. */
+  Tier2_Cycloplegic_Done?: number;
+  /** 1 when spectacles were prescribed at the follow-up visit. */
+  Spectacles_Prescribed?: number;
+  /** Source that dispensed the spectacles: 0 = none, 1 = PHCC, 2 = private, 3 = school. */
+  Spectacles_Dispensed_Source?: number;
+  /** Days between the screening and the dispensing of the spectacles. */
+  Days_to_Dispensing?: number | null;
+  /** Short academic status note (e.g. school attendance). */
+  Academic_Status_Note?: string;
 }
 
 export interface CalibrationData {

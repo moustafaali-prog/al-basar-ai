@@ -49,6 +49,18 @@ const isUrgent = (record: StudentScreeningRecord): boolean =>
   record.Referral_Urgency === 'MODEL_PRIORITY';
 
 /**
+ * Protocol v5.2 reference-standard code set:
+ * 0 = Negative, 1 = Positive, 2 = Indeterminate, 8 = N/A, 9 = Not verified.
+ */
+const REFERENCE_CODES: [string, string][] = [
+  ['0', 'سالب'],
+  ['1', 'موجب'],
+  ['2', 'غير حاسم'],
+  ['8', 'لا ينطبق'],
+  ['9', 'غير موثق'],
+];
+
+/**
  * Live supervisor dashboard.
  *
  * Everything shown here is scoped by PostgreSQL RLS: an admin session reads
@@ -84,6 +96,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     Gold_Standard_Date: new Date().toISOString().slice(0,10),
     FollowUp_Status: '0' as '0' | '1' | '2',
     Spectacles_Prescribed_Fitted: '0' as '0' | '1' | '2',
+    // --- Protocol v5.2 reference-standard domains (0/1/2/8/9) ---
+    Ref_Specialist_ID: '',
+    Ref_Target_Acuity_Refractive: '9',
+    Ref_Target_Strabismus: '9',
+    Ref_Target_Ptosis: '9',
+    Ref_Target_External_Eye: '9',
+    // --- Protocol v5.2 granular Visit-2 follow-up ---
+    FollowUp_Attendance_Status: '9',
+    FollowUp_Provider_Type: '0',
+    FollowUp_Diagnostic_Done: '0',
+    FollowUp_Transfer_Dropout_Flag: '0',
+    FollowUp_Phone_Attempts: '0',
+    Tier2_Cycloplegic_Done: '0',
+    Spectacles_Prescribed: '0',
+    Spectacles_Dispensed_Source: '0',
+    Days_to_Dispensing: '',
+    Academic_Status_Note: '',
   });
 
   // Pull the cloud dataset every time the supervisor opens the dashboard, so
@@ -208,6 +237,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       Gold_Standard_Date: record.Gold_Standard_Date ?? new Date().toISOString().slice(0,10),
       FollowUp_Status: (record.FollowUp_Status ?? 0).toString() as '0' | '1' | '2',
       Spectacles_Prescribed_Fitted: (record.Spectacles_Prescribed_Fitted ?? 0).toString() as '0' | '1' | '2',
+      Ref_Specialist_ID: record.Ref_Specialist_ID ?? '',
+      Ref_Target_Acuity_Refractive: (record.Ref_Target_Acuity_Refractive ?? 9).toString(),
+      Ref_Target_Strabismus: (record.Ref_Target_Strabismus ?? 9).toString(),
+      Ref_Target_Ptosis: (record.Ref_Target_Ptosis ?? 9).toString(),
+      Ref_Target_External_Eye: (record.Ref_Target_External_Eye ?? 9).toString(),
+      FollowUp_Attendance_Status: (record.FollowUp_Attendance_Status ?? 9).toString(),
+      FollowUp_Provider_Type: (record.FollowUp_Provider_Type ?? 0).toString(),
+      FollowUp_Diagnostic_Done: (record.FollowUp_Diagnostic_Done ?? 0).toString(),
+      FollowUp_Transfer_Dropout_Flag: (record.FollowUp_Transfer_Dropout_Flag ?? 0).toString(),
+      FollowUp_Phone_Attempts: (record.FollowUp_Phone_Attempts ?? 0).toString(),
+      Tier2_Cycloplegic_Done: (record.Tier2_Cycloplegic_Done ?? 0).toString(),
+      Spectacles_Prescribed: (record.Spectacles_Prescribed ?? 0).toString(),
+      Spectacles_Dispensed_Source: (record.Spectacles_Dispensed_Source ?? 0).toString(),
+      Days_to_Dispensing: record.Days_to_Dispensing === null || record.Days_to_Dispensing === undefined
+        ? ''
+        : String(record.Days_to_Dispensing),
+      Academic_Status_Note: record.Academic_Status_Note ?? '',
     });
   };
 
@@ -235,10 +281,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       Gold_Standard_Masked: goldRevealed ? 'NO' : 'YES',
       FollowUp_Status: Number(goldForm.FollowUp_Status),
       Spectacles_Prescribed_Fitted: Number(goldForm.Spectacles_Prescribed_Fitted),
+      Ref_Specialist_ID: goldForm.Ref_Specialist_ID.trim(),
+      Ref_Target_Acuity_Refractive: Number(goldForm.Ref_Target_Acuity_Refractive),
+      Ref_Target_Strabismus: Number(goldForm.Ref_Target_Strabismus),
+      Ref_Target_Ptosis: Number(goldForm.Ref_Target_Ptosis),
+      Ref_Target_External_Eye: Number(goldForm.Ref_Target_External_Eye),
+      FollowUp_Attendance_Status: Number(goldForm.FollowUp_Attendance_Status),
+      FollowUp_Provider_Type: Number(goldForm.FollowUp_Provider_Type),
+      FollowUp_Diagnostic_Done: Number(goldForm.FollowUp_Diagnostic_Done),
+      FollowUp_Transfer_Dropout_Flag: Number(goldForm.FollowUp_Transfer_Dropout_Flag),
+      FollowUp_Phone_Attempts: Number(goldForm.FollowUp_Phone_Attempts),
+      Tier2_Cycloplegic_Done: Number(goldForm.Tier2_Cycloplegic_Done),
+      Spectacles_Prescribed: Number(goldForm.Spectacles_Prescribed),
+      Spectacles_Dispensed_Source: Number(goldForm.Spectacles_Dispensed_Source),
+      Days_to_Dispensing: goldForm.Days_to_Dispensing.trim() === ''
+        ? null
+        : Number(goldForm.Days_to_Dispensing),
+      Academic_Status_Note: goldForm.Academic_Status_Note.trim(),
     };
     try {
       await upsertScreeningRecord(updated, selectedGoldRecord.Owner_ID);
-      notify('تم حفظ بيانات المعيار الذهبي بنجاح.', 'success');
+      notify('تم حفظ بيانات المعيار الذهبي وال متابعة الزيارة الثانية بنجاح.', 'success');
       setSelectedGoldRecord(updated);
       if (onRefresh) await onRefresh();
     } catch (err: any) {
@@ -755,6 +818,163 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     ))}
                   </div>
                 </label>
+              </div>
+
+              {/* ---- Protocol v5.2: reference-standard domains ---- */}
+              <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+                <h4 className="mb-2 text-[11px] font-black text-slate-700">
+                  مجالات المعيار المرجعي (Ref_Target)
+                </h4>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="block text-[11px] font-bold text-slate-700 sm:col-span-2">
+                    معرّف طبيب العيون المرجعي
+                    <input
+                      type="text"
+                      value={goldForm.Ref_Specialist_ID}
+                      onChange={(e) => setGoldForm((f) => ({ ...f, Ref_Specialist_ID: e.target.value }))}
+                      placeholder="REF-OPH-001"
+                      className="mt-1.5 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                    />
+                  </label>
+                  {([
+                    ['Ref_Target_Acuity_Refractive', 'الانكسار / الحدة'],
+                    ['Ref_Target_Strabismus', 'الحول'],
+                    ['Ref_Target_Ptosis', 'تدلي الجفن'],
+                    ['Ref_Target_External_Eye', 'العين الخارجية'],
+                  ] as const).map(([field, label]) => (
+                    <label key={field} className="block text-[11px] font-bold text-slate-700">
+                      {label}
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {REFERENCE_CODES.map(([val, codeLabel]) => (
+                          <button
+                            key={val}
+                            type="button"
+                            onClick={() => setGoldForm((f) => ({ ...f, [field]: val }))}
+                            className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-bold ${goldForm[field] === val ? 'border-teal-600 bg-teal-50 text-teal-800' : 'border-slate-300 bg-white text-slate-600'}`}
+                            aria-label={`${label}: ${codeLabel}`}
+                          >
+                            {val} · {codeLabel}
+                          </button>
+                        ))}
+                      </div>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              {/* ---- Protocol v5.2: granular Visit-2 follow-up ---- */}
+              <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+                <h4 className="mb-2 text-[11px] font-black text-slate-700">
+                  متابعة الزيارة الثانية (Visit 2)
+                </h4>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="block text-[11px] font-bold text-slate-700">
+                    حضور المتابعة
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {REFERENCE_CODES.map(([val, codeLabel]) => (
+                        <button
+                          key={val}
+                          type="button"
+                          onClick={() => setGoldForm((f) => ({ ...f, FollowUp_Attendance_Status: val }))}
+                          className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-bold ${goldForm.FollowUp_Attendance_Status === val ? 'border-teal-600 bg-teal-50 text-teal-800' : 'border-slate-300 bg-white text-slate-600'}`}
+                          aria-label={`حضور المتابعة: ${codeLabel}`}
+                        >
+                          {val} · {codeLabel}
+                        </button>
+                      ))}
+                    </div>
+                  </label>
+
+                  <label className="block text-[11px] font-bold text-slate-700">
+                    مقدم الخدمة
+                    <select
+                      value={goldForm.FollowUp_Provider_Type}
+                      onChange={(e) => setGoldForm((f) => ({ ...f, FollowUp_Provider_Type: e.target.value }))}
+                      className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+                    >
+                      <option value="0">0 · لا مقدم</option>
+                      <option value="1">1 · مركز صحي حكومي</option>
+                      <option value="2">2 · طبيب عيون خاص</option>
+                      <option value="3">3 · ممرض المدرسة</option>
+                    </select>
+                  </label>
+
+                  <label className="block text-[11px] font-bold text-slate-700">
+                    مصدر صرف النظارة
+                    <select
+                      value={goldForm.Spectacles_Dispensed_Source}
+                      onChange={(e) => setGoldForm((f) => ({ ...f, Spectacles_Dispensed_Source: e.target.value }))}
+                      className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+                    >
+                      <option value="0">0 · لم تُصرف</option>
+                      <option value="1">1 · مركز صحي حكومي</option>
+                      <option value="2">2 · عيادة خاصة</option>
+                      <option value="3">3 · المدرسة</option>
+                    </select>
+                  </label>
+
+                  <label className="block text-[11px] font-bold text-slate-700">
+                    محاولات الاتصال
+                    <input
+                      type="number"
+                      min={0}
+                      max={20}
+                      inputMode="numeric"
+                      value={goldForm.FollowUp_Phone_Attempts}
+                      onChange={(e) => setGoldForm((f) => ({ ...f, FollowUp_Phone_Attempts: e.target.value }))}
+                      className="mt-1.5 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                    />
+                  </label>
+
+                  <label className="block text-[11px] font-bold text-slate-700">
+                    أيام صرف النظارة
+                    <input
+                      type="number"
+                      min={0}
+                      max={365}
+                      inputMode="numeric"
+                      value={goldForm.Days_to_Dispensing}
+                      onChange={(e) => setGoldForm((f) => ({ ...f, Days_to_Dispensing: e.target.value }))}
+                      placeholder="—"
+                      className="mt-1.5 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                    />
+                  </label>
+
+                  <label className="block text-[11px] font-bold text-slate-700">
+                    ملاحظة الحالة الدراسية
+                    <input
+                      type="text"
+                      value={goldForm.Academic_Status_Note}
+                      onChange={(e) => setGoldForm((f) => ({ ...f, Academic_Status_Note: e.target.value }))}
+                      placeholder="حضور / تحصيل"
+                      className="mt-1.5 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                    />
+                  </label>
+
+                  {([
+                    ['FollowUp_Diagnostic_Done', 'الفحص التشخيصي مُنجز'],
+                    ['FollowUp_Transfer_Dropout_Flag', 'نقل / تسرب'],
+                    ['Tier2_Cycloplegic_Done', 'فحص سيكولوجيكي'],
+                    ['Spectacles_Prescribed', 'وصفت نظارة'],
+                  ] as const).map(([field, label]) => (
+                    <label key={field} className="block text-[11px] font-bold text-slate-700">
+                      {label}
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {[['0', 'لا'], ['1', 'نعم']].map(([val, codeLabel]) => (
+                          <button
+                            key={val}
+                            type="button"
+                            onClick={() => setGoldForm((f) => ({ ...f, [field]: val }))}
+                            className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-bold ${goldForm[field] === val ? 'border-teal-600 bg-teal-50 text-teal-800' : 'border-slate-300 bg-white text-slate-600'}`}
+                            aria-label={`${label}: ${codeLabel}`}
+                          >
+                            {codeLabel}
+                          </button>
+                        ))}
+                      </div>
+                    </label>
+                  ))}
+                </div>
               </div>
 
               <div className="mt-4 flex flex-wrap gap-2">

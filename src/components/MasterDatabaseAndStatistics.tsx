@@ -23,6 +23,18 @@ import { generateSPSS_CSV, calculateDiagnosticMetrics, hasDocumentedReference } 
 import { analyzeRecordMerge, createRecordBackup, parseRecordBackup } from '../utils/recordMerge';
 import { useFeedback } from './FeedbackProvider';
 
+/**
+ * Protocol v5.2 reference-standard code set:
+ * 0 = Negative, 1 = Positive, 2 = Indeterminate, 8 = N/A, 9 = Not verified.
+ */
+const V52_REFERENCE_CODES: [string, string][] = [
+  ['0', 'سالب'],
+  ['1', 'موجب'],
+  ['2', 'غير حاسم'],
+  ['8', 'لا ينطبق'],
+  ['9', 'غير موثق'],
+];
+
 interface DatabaseProps {
   records: StudentScreeningRecord[];
   onUpdateRecord: (updated: StudentScreeningRecord) => void;
@@ -54,6 +66,29 @@ export const MasterDatabaseAndStatistics: React.FC<DatabaseProps> = ({
   // Visit-2 audit fields (one-tap selectors)
   const [followUpStatus, setFollowUpStatus] = useState<'0' | '1' | '2' | '3'>('0');
   const [spectaclesFitted, setSpectaclesFitted] = useState<'0' | '1'>('0');
+
+  /**
+   * Protocol v5.2 audit controls (reference-standard domains + granular
+   * Visit-2 follow-up). Kept in one object so the supervisor drawer stays a
+   * single, compact form.
+   */
+  const [v52Form, setV52Form] = useState({
+    Ref_Specialist_ID: '',
+    Ref_Target_Acuity_Refractive: '9',
+    Ref_Target_Strabismus: '9',
+    Ref_Target_Ptosis: '9',
+    Ref_Target_External_Eye: '9',
+    FollowUp_Attendance_Status: '9',
+    FollowUp_Provider_Type: '0',
+    FollowUp_Diagnostic_Done: '0',
+    FollowUp_Transfer_Dropout_Flag: '0',
+    FollowUp_Phone_Attempts: '0',
+    Tier2_Cycloplegic_Done: '0',
+    Spectacles_Prescribed: '0',
+    Spectacles_Dispensed_Source: '0',
+    Days_to_Dispensing: '',
+    Academic_Status_Note: '',
+  });
 
   // Filtered records
   const filtered = records.filter((r) => {
@@ -166,6 +201,25 @@ export const MasterDatabaseAndStatistics: React.FC<DatabaseProps> = ({
       [0, 1, 2, 3].includes(record.FollowUp_Status) ? String(record.FollowUp_Status) as '0' | '1' | '2' | '3' : '0'
     );
     setSpectaclesFitted(record.Spectacles_Prescribed_Fitted === 1 ? '1' : '0');
+    setV52Form({
+      Ref_Specialist_ID: record.Ref_Specialist_ID ?? '',
+      Ref_Target_Acuity_Refractive: (record.Ref_Target_Acuity_Refractive ?? 9).toString(),
+      Ref_Target_Strabismus: (record.Ref_Target_Strabismus ?? 9).toString(),
+      Ref_Target_Ptosis: (record.Ref_Target_Ptosis ?? 9).toString(),
+      Ref_Target_External_Eye: (record.Ref_Target_External_Eye ?? 9).toString(),
+      FollowUp_Attendance_Status: (record.FollowUp_Attendance_Status ?? 9).toString(),
+      FollowUp_Provider_Type: (record.FollowUp_Provider_Type ?? 0).toString(),
+      FollowUp_Diagnostic_Done: (record.FollowUp_Diagnostic_Done ?? 0).toString(),
+      FollowUp_Transfer_Dropout_Flag: (record.FollowUp_Transfer_Dropout_Flag ?? 0).toString(),
+      FollowUp_Phone_Attempts: (record.FollowUp_Phone_Attempts ?? 0).toString(),
+      Tier2_Cycloplegic_Done: (record.Tier2_Cycloplegic_Done ?? 0).toString(),
+      Spectacles_Prescribed: (record.Spectacles_Prescribed ?? 0).toString(),
+      Spectacles_Dispensed_Source: (record.Spectacles_Dispensed_Source ?? 0).toString(),
+      Days_to_Dispensing: record.Days_to_Dispensing === null || record.Days_to_Dispensing === undefined
+        ? ''
+        : String(record.Days_to_Dispensing),
+      Academic_Status_Note: record.Academic_Status_Note ?? '',
+    });
   };
 
   const handleSaveGoldStandard = () => {
@@ -188,6 +242,23 @@ export const MasterDatabaseAndStatistics: React.FC<DatabaseProps> = ({
       Gold_Standard_Masked: goldStatus === '99' ? 'UNKNOWN' : goldMasked,
       FollowUp_Status: Number(followUpStatus),
       Spectacles_Prescribed_Fitted: Number(spectaclesFitted),
+      Ref_Specialist_ID: v52Form.Ref_Specialist_ID.trim(),
+      Ref_Target_Acuity_Refractive: Number(v52Form.Ref_Target_Acuity_Refractive),
+      Ref_Target_Strabismus: Number(v52Form.Ref_Target_Strabismus),
+      Ref_Target_Ptosis: Number(v52Form.Ref_Target_Ptosis),
+      Ref_Target_External_Eye: Number(v52Form.Ref_Target_External_Eye),
+      FollowUp_Attendance_Status: Number(v52Form.FollowUp_Attendance_Status),
+      FollowUp_Provider_Type: Number(v52Form.FollowUp_Provider_Type),
+      FollowUp_Diagnostic_Done: Number(v52Form.FollowUp_Diagnostic_Done),
+      FollowUp_Transfer_Dropout_Flag: Number(v52Form.FollowUp_Transfer_Dropout_Flag),
+      FollowUp_Phone_Attempts: Number(v52Form.FollowUp_Phone_Attempts),
+      Tier2_Cycloplegic_Done: Number(v52Form.Tier2_Cycloplegic_Done),
+      Spectacles_Prescribed: Number(v52Form.Spectacles_Prescribed),
+      Spectacles_Dispensed_Source: Number(v52Form.Spectacles_Dispensed_Source),
+      Days_to_Dispensing: v52Form.Days_to_Dispensing.trim() === ''
+        ? null
+        : Number(v52Form.Days_to_Dispensing),
+      Academic_Status_Note: v52Form.Academic_Status_Note.trim(),
     });
     setEditingGoldRecord(null);
     notify('حُفظت نتيجة المرجع وحقول تدقيق الزيارة الثانية مع بيانات مصدرها.', 'success');
@@ -764,6 +835,154 @@ export const MasterDatabaseAndStatistics: React.FC<DatabaseProps> = ({
                     >
                       {option.label}
                     </button>
+                  ))}
+                </div>
+              </fieldset>
+
+              {/* ---- Protocol v5.2 audit controls ---- */}
+              <fieldset className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+                <legend className="px-1 text-xs font-bold text-slate-700">بروتوكول v5.2 · المرجع والمتابعة</legend>
+
+                <label className="block text-xs font-bold text-slate-700">معرّف طبيب العيون المرجعي
+                  <input
+                    value={v52Form.Ref_Specialist_ID}
+                    onChange={(event) => setV52Form((f) => ({ ...f, Ref_Specialist_ID: event.target.value }))}
+                    maxLength={64}
+                    placeholder="REF-OPH-001"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
+                  />
+                </label>
+
+                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {([
+                    ['Ref_Target_Acuity_Refractive', 'الانكسار / الحدة'],
+                    ['Ref_Target_Strabismus', 'الحول'],
+                    ['Ref_Target_Ptosis', 'تدلي الجفن'],
+                    ['Ref_Target_External_Eye', 'العين الخارجية'],
+                  ] as const).map(([field, label]) => (
+                    <div key={field}>
+                      <span className="block text-xs font-bold text-slate-700 mb-1.5">{label}</span>
+                      <div className="grid grid-cols-5 gap-1" role="group" aria-label={label}>
+                        {V52_REFERENCE_CODES.map(([value, codeLabel]) => (
+                          <button
+                            key={value}
+                            type="button"
+                            aria-pressed={v52Form[field] === value}
+                            onClick={() => setV52Form((f) => ({ ...f, [field]: value }))}
+                            className={`rounded-lg border px-1 py-2 text-[10px] font-bold transition ${
+                              v52Form[field] === value
+                                ? 'border-blue-700 bg-blue-700 text-white'
+                                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                            }`}
+                            aria-label={`${label}: ${codeLabel}`}
+                          >
+                            {value}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="block text-xs font-bold text-slate-700">حضور المتابعة
+                    <select
+                      value={v52Form.FollowUp_Attendance_Status}
+                      onChange={(event) => setV52Form((f) => ({ ...f, FollowUp_Attendance_Status: event.target.value }))}
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
+                    >
+                      <option value="0">0 · لم يحضر</option>
+                      <option value="1">1 · حضر</option>
+                      <option value="2">2 · غير حاسم</option>
+                      <option value="8">8 · لا ينطبق</option>
+                      <option value="9">9 · غير موثق</option>
+                    </select>
+                  </label>
+                  <label className="block text-xs font-bold text-slate-700">مقدم الخدمة
+                    <select
+                      value={v52Form.FollowUp_Provider_Type}
+                      onChange={(event) => setV52Form((f) => ({ ...f, FollowUp_Provider_Type: event.target.value }))}
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
+                    >
+                      <option value="0">0 · لا مقدم</option>
+                      <option value="1">1 · مركز صحي حكومي</option>
+                      <option value="2">2 · طبيب عيون خاص</option>
+                      <option value="3">3 · ممرض المدرسة</option>
+                    </select>
+                  </label>
+                  <label className="block text-xs font-bold text-slate-700">مصدر صرف النظارة
+                    <select
+                      value={v52Form.Spectacles_Dispensed_Source}
+                      onChange={(event) => setV52Form((f) => ({ ...f, Spectacles_Dispensed_Source: event.target.value }))}
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
+                    >
+                      <option value="0">0 · لم تُصرف</option>
+                      <option value="1">1 · مركز صحي حكومي</option>
+                      <option value="2">2 · عيادة خاصة</option>
+                      <option value="3">3 · المدرسة</option>
+                    </select>
+                  </label>
+                  <label className="block text-xs font-bold text-slate-700">محاولات الاتصال
+                    <input
+                      type="number"
+                      min={0}
+                      max={20}
+                      inputMode="numeric"
+                      value={v52Form.FollowUp_Phone_Attempts}
+                      onChange={(event) => setV52Form((f) => ({ ...f, FollowUp_Phone_Attempts: event.target.value }))}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
+                    />
+                  </label>
+                  <label className="block text-xs font-bold text-slate-700">أيام صرف النظارة
+                    <input
+                      type="number"
+                      min={0}
+                      max={365}
+                      inputMode="numeric"
+                      value={v52Form.Days_to_Dispensing}
+                      onChange={(event) => setV52Form((f) => ({ ...f, Days_to_Dispensing: event.target.value }))}
+                      placeholder="—"
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
+                    />
+                  </label>
+                  <label className="block text-xs font-bold text-slate-700">ملاحظة الحالة الدراسية
+                    <input
+                      value={v52Form.Academic_Status_Note}
+                      onChange={(event) => setV52Form((f) => ({ ...f, Academic_Status_Note: event.target.value }))}
+                      maxLength={200}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
+                    />
+                  </label>
+                </div>
+
+                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {([
+                    ['FollowUp_Diagnostic_Done', 'الفحص التشخيصي مُنجز'],
+                    ['FollowUp_Transfer_Dropout_Flag', 'نقل / تسرب'],
+                    ['Tier2_Cycloplegic_Done', 'فحص سيكولوجيكي'],
+                    ['Spectacles_Prescribed', 'وصفت نظارة'],
+                  ] as const).map(([field, label]) => (
+                    <div key={field}>
+                      <span className="block text-xs font-bold text-slate-700 mb-1.5">{label}</span>
+                      <div className="grid grid-cols-2 gap-1" role="group" aria-label={label}>
+                        {([['0', 'لا'], ['1', 'نعم']] as const).map(([value, codeLabel]) => (
+                          <button
+                            key={value}
+                            type="button"
+                            aria-pressed={v52Form[field] === value}
+                            onClick={() => setV52Form((f) => ({ ...f, [field]: value }))}
+                            className={`rounded-lg border px-2 py-2 text-[11px] font-bold transition ${
+                              v52Form[field] === value
+                                ? 'border-blue-700 bg-blue-700 text-white'
+                                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                            }`}
+                            aria-label={`${label}: ${codeLabel}`}
+                          >
+                            {codeLabel}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   ))}
                 </div>
               </fieldset>

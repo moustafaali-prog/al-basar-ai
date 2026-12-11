@@ -348,16 +348,152 @@ export function classifyClinicalDecision(
 }
 
 /**
- * Generate CSV with UTF-8 BOM for Arabic language support in Excel and SPSS v.26.
+ * Protocol v5.2 — the canonical **79-variable** analysis schema.
  *
- * `null`, `NaN`/`Infinity` and the WHO untestable sentinel (`88`) are all
- * exported as an empty cell (SPSS system-missing). A raw `88` must never be
- * imported as a numeric LogMAR value.
+ * Every variable is declared exactly once, in export order, together with the
+ * way it is read from the record. The CSV writer is generated from this list,
+ * so a header can never drift away from its cell (the classic source of broken
+ * SPSS imports).
+ *
+ * Export rules:
+ *  - continuous values (`null`, `undefined`, `NaN`, the WHO untestable
+ *    sentinel `88`) become an empty cell = SPSS system-missing,
+ *  - binary variables export `0`/`1` and an empty cell when unknown,
+ *  - coded variables (e.g. the 0/1/2/8/9 reference-standard codes) export
+ *    their integer code and an empty cell when unknown,
+ *  - **no PII and no photo URLs**: `Child_Name`, `Eye_Photo_URL`, the free-text
+ *    school name and the free-text clinical summaries are deliberately absent
+ *    from the analysis file. The school is identified by the non-identifying
+ *    `School_ID` code instead.
+ *
+ * Fields intentionally **not** exported (legacy / duplicate / free-text):
+ * `Child_Name`, `Eye_Photo_URL`, `School_Name`, `External_Eye_Findings`,
+ * `WHO_PreScreen_Summary`, `Paper_Untestable_Reason`, `AI_Quality_Flag`,
+ * `Referral_PHCC`, `FollowUp_Status`, `Spectacles_Prescribed_Fitted`,
+ * `Gold_Standard_*`, `Paper/Smart_Examiner_ID` and the station timestamps.
+ */
+type SpssCellKind = 'text' | 'num' | 'binary' | 'code';
+
+interface SpssVariable {
+  name: string;
+  kind: SpssCellKind;
+  get: (record: StudentScreeningRecord) => string | number | null | undefined;
+}
+
+const SPSS_VARIABLES: SpssVariable[] = [
+  // ---- Provenance / environment (17) ----
+  { name: 'Child_ID', kind: 'text', get: (r) => r.Child_ID },
+  { name: 'School_ID', kind: 'text', get: (r) => r.School_ID },
+  { name: 'School_Sector', kind: 'text', get: (r) => r.School_Sector },
+  { name: 'Examiner_ID', kind: 'text', get: (r) => r.Examiner_ID },
+  { name: 'Device_ID', kind: 'text', get: (r) => r.Device_ID },
+  { name: 'Device_Model', kind: 'text', get: (r) => r.Device_Model },
+  { name: 'OS_Version', kind: 'text', get: (r) => r.OS_Version },
+  { name: 'Browser_Version', kind: 'text', get: (r) => r.Browser_Version },
+  { name: 'App_Build_Version', kind: 'text', get: (r) => r.App_Build_Version },
+  { name: 'CV_Engine_Version', kind: 'text', get: (r) => r.CV_Engine_Version },
+  { name: 'Calibration_Date_Operator', kind: 'text', get: (r) => r.Calibration_Date_Operator },
+  { name: 'Calib_Session_Valid', kind: 'binary', get: (r) => r.Calib_Session_Valid },
+  { name: 'Calib_pxPerMM', kind: 'num', get: (r) => r.Calib_pxPerMM },
+  { name: 'Testing_Dist_m', kind: 'num', get: (r) => r.Testing_Dist_m },
+  { name: 'Ambient_Lux', kind: 'num', get: (r) => r.Ambient_Lux },
+  { name: 'Screen_Luminance_cd_m2', kind: 'num', get: (r) => r.Screen_Luminance_cd_m2 },
+  { name: 'School_Coverage_Mode', kind: 'text', get: (r) => r.School_Coverage_Mode },
+
+  // ---- Consent / demographics / randomization (12) ----
+  { name: 'Parental_Consent', kind: 'binary', get: (r) => r.Parental_Consent },
+  { name: 'Consent_Flash_Photo', kind: 'binary', get: (r) => r.Consent_Flash_Photo },
+  { name: 'Child_Assent', kind: 'text', get: (r) => r.Child_Assent },
+  { name: 'Age_Months', kind: 'num', get: (r) => r.Age_Months },
+  { name: 'Age_Years', kind: 'num', get: (r) => r.Age_Years },
+  { name: 'Grade_Level', kind: 'num', get: (r) => r.Grade_Level },
+  { name: 'Gender', kind: 'text', get: (r) => r.Gender },
+  { name: 'Wears_Glasses', kind: 'binary', get: (r) => r.Wears_Glasses },
+  { name: 'Baseline_Spectacle_Source', kind: 'text', get: (r) => r.Baseline_Spectacle_Source },
+  { name: 'Random_Block_Seq', kind: 'text', get: (r) => r.Random_Block_Seq },
+  { name: 'Exam_Period_AI', kind: 'text', get: (r) => r.Exam_Period_AI },
+  { name: 'Optotype_Chart_AgeRule', kind: 'text', get: (r) => r.Optotype_Chart_AgeRule },
+
+  // ---- Sequence / paper station (11) ----
+  { name: 'Crossover_Sequence', kind: 'text', get: (r) => r.Crossover_Sequence },
+  { name: 'Examination_Date', kind: 'text', get: (r) => r.Examination_Date },
+  { name: 'Paper_Snellen_OD', kind: 'text', get: (r) => r.Paper_Snellen_OD },
+  { name: 'Paper_LogMAR_OD', kind: 'num', get: (r) => r.Paper_LogMAR_OD },
+  { name: 'Paper_Snellen_OS', kind: 'text', get: (r) => r.Paper_Snellen_OS },
+  { name: 'Paper_LogMAR_OS', kind: 'num', get: (r) => r.Paper_LogMAR_OS },
+  { name: 'Paper_LogMAR_Worse', kind: 'num', get: (r) => r.Paper_LogMAR_Worse ?? worseEyeLogMAR(r.Paper_LogMAR_OD, r.Paper_LogMAR_OS) },
+  { name: 'Paper_Time_Sec', kind: 'num', get: (r) => r.Paper_Time_Sec },
+  { name: 'Paper_Referral', kind: 'binary', get: (r) => r.Paper_Referral },
+  { name: 'Paper_Untestable_Flag', kind: 'binary', get: (r) => r.Paper_Untestable_Flag },
+  { name: 'Snellen6m_Refer_6_9_5', kind: 'binary', get: (r) => r.Snellen6m_Refer_6_9_5 },
+
+  // ---- Smart station (12) ----
+  { name: 'Smart_Snellen_OD', kind: 'text', get: (r) => r.Smart_Snellen_OD },
+  { name: 'Smart_LogMAR_OD', kind: 'num', get: (r) => r.Smart_LogMAR_OD },
+  { name: 'Smart_Snellen_OS', kind: 'text', get: (r) => r.Smart_Snellen_OS },
+  { name: 'Smart_LogMAR_OS', kind: 'num', get: (r) => r.Smart_LogMAR_OS },
+  { name: 'Smart_LogMAR_Worse', kind: 'num', get: (r) => r.Smart_LogMAR_Worse ?? worseEyeLogMAR(r.Smart_LogMAR_OD, r.Smart_LogMAR_OS) },
+  { name: 'Smart_IOD_LogMAR', kind: 'num', get: (r) => r.Smart_IOD_LogMAR },
+  { name: 'Smart_Acuity_Time_Sec', kind: 'num', get: (r) => r.Smart_Acuity_Time_Sec },
+  { name: 'Smart_Total_Time_Sec', kind: 'num', get: (r) => r.Smart_Total_Time_Sec },
+  { name: 'Smart_Acuity_Refer_6_12', kind: 'binary', get: (r) => r.Smart_Acuity_Refer_6_12 },
+  { name: 'Smart_Acuity_Refer_6_9_5', kind: 'binary', get: (r) => r.Smart_Acuity_Refer_6_9_5 },
+  { name: 'Smart_Untestable_Flag', kind: 'binary', get: (r) => r.Smart_Untestable_Flag },
+  { name: 'Smart_Untestable_Reason', kind: 'code', get: (r) => r.Smart_Untestable_Reason },
+
+  // ---- CV / triage (10) ----
+  { name: 'CV_Capture_Method', kind: 'code', get: (r) => r.CV_Capture_Method },
+  { name: 'CV_Failure_Retry_Count', kind: 'num', get: (r) => r.CV_Failure_Retry_Count },
+  { name: 'CV_Strabismus_Flag', kind: 'binary', get: (r) => r.CV_Strabismus_Flag },
+  { name: 'CV_Ptosis_Flag', kind: 'binary', get: (r) => r.CV_Ptosis_Flag },
+  { name: 'Hirschberg_Asym_mm', kind: 'num', get: (r) => r.Hirschberg_Asym_mm },
+  { name: 'Hirschberg_Prism_Diopters', kind: 'num', get: (r) => r.Hirschberg_Prism_Diopters },
+  { name: 'MRD1_Min_mm', kind: 'num', get: (r) => r.MRD1_Min_mm },
+  { name: 'Triage_Ocular_Flag', kind: 'code', get: (r) => r.Triage_Ocular_Flag },
+  { name: 'Asthenopia_Score', kind: 'num', get: (r) => r.Asthenopia_Score },
+  { name: 'Blur_Card_Tier', kind: 'code', get: (r) => r.Blur_Card_Tier },
+
+  // ---- Decision (3) ----
+  { name: 'AlBasar_Composite_Refer_6_12', kind: 'binary', get: (r) => r.AlBasar_Composite_Refer_6_12 },
+  { name: 'Actual_Referral_Issued', kind: 'binary', get: (r) => r.Actual_Referral_Issued },
+  { name: 'Referral_Urgency', kind: 'text', get: (r) => r.Referral_Urgency },
+
+  // ---- Reference standard (5) ----
+  { name: 'Ref_Specialist_ID', kind: 'text', get: (r) => r.Ref_Specialist_ID },
+  { name: 'Ref_Target_Acuity_Refractive', kind: 'code', get: (r) => r.Ref_Target_Acuity_Refractive },
+  { name: 'Ref_Target_Strabismus', kind: 'code', get: (r) => r.Ref_Target_Strabismus },
+  { name: 'Ref_Target_Ptosis', kind: 'code', get: (r) => r.Ref_Target_Ptosis },
+  { name: 'Ref_Target_External_Eye', kind: 'code', get: (r) => r.Ref_Target_External_Eye },
+
+  // ---- Visit-2 follow-up (9) ----
+  { name: 'FollowUp_Attendance_Status', kind: 'code', get: (r) => r.FollowUp_Attendance_Status },
+  { name: 'FollowUp_Provider_Type', kind: 'code', get: (r) => r.FollowUp_Provider_Type },
+  { name: 'FollowUp_Diagnostic_Done', kind: 'binary', get: (r) => r.FollowUp_Diagnostic_Done },
+  { name: 'FollowUp_Transfer_Dropout_Flag', kind: 'binary', get: (r) => r.FollowUp_Transfer_Dropout_Flag },
+  { name: 'FollowUp_Phone_Attempts', kind: 'num', get: (r) => r.FollowUp_Phone_Attempts },
+  { name: 'Tier2_Cycloplegic_Done', kind: 'binary', get: (r) => r.Tier2_Cycloplegic_Done },
+  { name: 'Spectacles_Prescribed', kind: 'binary', get: (r) => r.Spectacles_Prescribed },
+  { name: 'Spectacles_Dispensed_Source', kind: 'code', get: (r) => r.Spectacles_Dispensed_Source },
+  { name: 'Days_to_Dispensing', kind: 'num', get: (r) => r.Days_to_Dispensing },
+];
+
+/** Number of variables in the Protocol v5.2 analysis schema. */
+export const SPSS_VARIABLE_COUNT = SPSS_VARIABLES.length;
+
+/**
+ * Generate the Protocol v5.2 CSV with a UTF-8 BOM for Arabic support in Excel
+ * and SPSS v.26+.
+ *
+ * `null`, `undefined`, `NaN`/`Infinity` and the WHO untestable sentinel (`88`)
+ * are all exported as an empty cell (SPSS system-missing). A raw `88` must
+ * never be imported as a numeric LogMAR value.
  */
 export function generateSPSS_CSV(records: StudentScreeningRecord[]): string {
   if (records.length === 0) return '';
+
   const quote = (value: string | number | null | undefined) =>
     `"${String(value ?? '').replace(/"/g, '""')}"`;
+
   /** SPSS system-missing: null, non-finite values and the WHO 88 sentinel become `''`. */
   const numCell = (value: number | null | undefined): string => {
     if (value === null || value === undefined) return '';
@@ -365,147 +501,44 @@ export function generateSPSS_CSV(records: StudentScreeningRecord[]): string {
     if (value === UNTTESTABLE_LOGMAR) return '';
     return String(value);
   };
+
+  /** Binary (0/1) variable; anything else is unknown -> system-missing. */
   const binaryCell = (value: number | null | undefined): string =>
     value === 0 || value === 1 ? String(value) : '';
 
-  const headers = [
-    'Child_ID',
-    'Examiner_ID',
-    'Examiner_Full_Name',
-    'Device_ID',
-    'Paper_Examiner_ID',
-    'Paper_Started_At',
-    'Paper_Completed_At',
-    'Smart_Examiner_ID',
-    'Smart_Started_At',
-    'Smart_Completed_At',
-    'Parental_Consent',
-    'Consent_Flash_Photo',
-    'Examination_Date',
-    'School_Name',
-    'School_Sector',
-    'Grade_Level',
-    'Age_Years',
-    'Gender',
-    'Wears_Glasses',
-    'Crossover_Sequence',
-    'Paper_Snellen_OD',
-    'Paper_LogMAR_OD',
-    'Paper_Snellen_OS',
-    'Paper_LogMAR_OS',
-    'Paper_LogMAR_Worse',
-    'Paper_Time_Sec',
-    'Paper_Referral',
-    'Paper_Untestable_Flag',
-    'Paper_Untestable_Reason',
-    'Snellen6m_Refer_6_9_5',
-    'Smart_Snellen_OD',
-    'Smart_LogMAR_OD',
-    'Smart_Snellen_OS',
-    'Smart_LogMAR_OS',
-    'Smart_LogMAR_Worse',
-    'Smart_IOD_LogMAR',
-    'Smart_Time_Sec',
-    'Smart_Acuity_Refer_6_12',
-    'Smart_Acuity_Refer_6_9_5',
-    'Smart_Untestable_Flag',
-    'Smart_Untestable_Reason',
-    'Hirschberg_Asym_mm',
-    'Hirschberg_Prism_Diopters',
-    'MRD1_Min_mm',
-    'Triage_Ocular_Flag',
-    'AI_Quality_Flag',
-    'Asthenopia_Score',
-    'Final_Triage_Referral',
-    'AlBasar_Composite_Refer_6_12',
-    'Actual_Referral_Issued',
-    'Referral_Urgency',
-    'Referral_PHCC',
-    'FollowUp_Status',
-    'Spectacles_Prescribed_Fitted',
-    'External_Eye_Findings',
-    'WHO_PreScreen_Summary',
-    'Child_Assent',
-    'PreScreen_Diabetes',
-    'PreScreen_Eye_Pain',
-    'Gold_Standard_Confirmed',
-    'Gold_Standard_Method',
-    'Gold_Standard_Examiner_ID',
-    'Gold_Standard_Date',
-    'Gold_Standard_Criteria',
-    'Gold_Standard_Masked'
-  ];
+  /** Coded variable (integer code); anything else is unknown -> system-missing. */
+  const codeCell = (value: number | null | undefined): string => {
+    if (value === null || value === undefined) return '';
+    if (!Number.isFinite(value)) return '';
+    if (!Number.isInteger(value)) return '';
+    if (value === UNTTESTABLE_LOGMAR) return '';
+    return String(value);
+  };
 
-  const rows = records.map((r) => [
-    quote(r.Child_ID),
-    quote(r.Examiner_ID),
-    quote(r.Examiner_Full_Name),
-    quote(r.Device_ID),
-    quote(r.Paper_Examiner_ID),
-    quote(r.Paper_Started_At),
-    quote(r.Paper_Completed_At),
-    quote(r.Smart_Examiner_ID),
-    quote(r.Smart_Started_At),
-    quote(r.Smart_Completed_At),
-    numCell(r.Parental_Consent),
-    numCell(r.Consent_Flash_Photo),
-    quote(r.Examination_Date),
-    quote(r.School_Name),
-    quote(r.School_Sector),
-    numCell(r.Grade_Level),
-    numCell(r.Age_Years),
-    quote(r.Gender),
-    numCell(r.Wears_Glasses),
-    quote(r.Crossover_Sequence),
-    quote(r.Paper_Snellen_OD),
-    numCell(r.Paper_LogMAR_OD),
-    quote(r.Paper_Snellen_OS),
-    numCell(r.Paper_LogMAR_OS),
-    // Worse-seeing eye = Math.max(OD, OS); recomputed for records saved before this field existed.
-    numCell(r.Paper_LogMAR_Worse ?? worseEyeLogMAR(r.Paper_LogMAR_OD, r.Paper_LogMAR_OS)),
-    numCell(r.Paper_Time_Sec),
-    numCell(r.Paper_Referral),
-    binaryCell(r.Paper_Untestable_Flag),
-    numCell(r.Paper_Untestable_Reason),
-    binaryCell(r.Snellen6m_Refer_6_9_5),
-    quote(r.Smart_Snellen_OD),
-    numCell(r.Smart_LogMAR_OD),
-    quote(r.Smart_Snellen_OS),
-    numCell(r.Smart_LogMAR_OS),
-    numCell(r.Smart_LogMAR_Worse ?? worseEyeLogMAR(r.Smart_LogMAR_OD, r.Smart_LogMAR_OS)),
-    numCell(r.Smart_IOD_LogMAR),
-    numCell(r.Smart_Time_Sec),
-    binaryCell(r.Smart_Acuity_Refer_6_12),
-    binaryCell(r.Smart_Acuity_Refer_6_9_5),
-    binaryCell(r.Smart_Untestable_Flag),
-    numCell(r.Smart_Untestable_Reason),
-    numCell(r.Hirschberg_Asym_mm),
-    numCell(r.Hirschberg_Prism_Diopters),
-    numCell(r.MRD1_Min_mm),
-    numCell(r.Triage_Ocular_Flag),
-    numCell(r.AI_Quality_Flag),
-    numCell(r.Asthenopia_Score),
-    numCell(r.Final_Triage_Referral),
-    binaryCell(r.AlBasar_Composite_Refer_6_12),
-    binaryCell(r.Actual_Referral_Issued),
-    quote(r.Referral_Urgency),
-    quote(r.Referral_PHCC),
-    numCell(r.FollowUp_Status),
-    numCell(r.Spectacles_Prescribed_Fitted),
-    quote((r.WHO_Screening?.externalEyeFindings ?? []).join(';') || 'NONE'),
-    quote(r.WHO_PreScreen
-      ? `Assent:${r.WHO_PreScreen.childAssent};Diabetes:${r.WHO_PreScreen.diabetes};EyePain:${r.WHO_PreScreen.eyePainOrSevereItch};ParentVision:${r.WHO_PreScreen.parentVisionConcern};TeacherVision:${r.WHO_PreScreen.teacherVisionConcern};Learning:${r.WHO_PreScreen.learningConcern};Spectacles:${r.WHO_PreScreen.spectacles}`
-      : 'NONE'),
-    quote(r.Child_Assent || r.WHO_PreScreen?.childAssent || ''),
-    quote(r.WHO_PreScreen?.diabetes || ''),
-    quote(r.WHO_PreScreen?.eyePainOrSevereItch || ''),
-    numCell(r.Gold_Standard_Confirmed ?? 99),
-    quote(r.Gold_Standard_Method),
-    quote(r.Gold_Standard_Examiner_ID),
-    quote(r.Gold_Standard_Date),
-    quote(r.Gold_Standard_Criteria),
-    quote(r.Gold_Standard_Masked)
-  ].join(','));
+  const cellFor = (variable: SpssVariable, record: StudentScreeningRecord): string => {
+    const value = variable.get(record);
+    switch (variable.kind) {
+      case 'num':
+        return numCell(typeof value === 'number' ? value : Number.NaN);
+      case 'binary':
+        return binaryCell(typeof value === 'number' ? value : Number.NaN);
+      case 'code':
+        return codeCell(typeof value === 'number' ? value : Number.NaN);
+      default:
+        return quote(
+          typeof value === 'string'
+            ? value
+            : value === null || value === undefined
+              ? ''
+              : String(value),
+        );
+    }
+  };
+
+  const headers = SPSS_VARIABLES.map((variable) => variable.name);
+  const rows = records.map((record) =>
+    SPSS_VARIABLES.map((variable) => cellFor(variable, record)).join(','),
+  );
 
   // UTF-8 BOM: \uFEFF
   return '\uFEFF' + headers.join(',') + '\n' + rows.join('\n');

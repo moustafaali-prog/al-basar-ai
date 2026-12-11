@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Camera, X, Upload, CheckCircle2, AlertCircle, RefreshCw, QrCode } from 'lucide-react';
 import jsQR from 'jsqr';
 import { useFeedback } from './FeedbackProvider';
+import { parseHandoffToken } from '../utils/handoffToken';
 
 export interface ScannedStudentData {
   childId?: string;
@@ -13,6 +14,14 @@ export interface ScannedStudentData {
   parentalConsent?: number;
   referralPHCC?: string;
   examinerId?: string;
+  /** Purified hand-off token: non-identifying school code. */
+  schoolId?: string;
+  /** Purified hand-off token: age in months. */
+  ageMonths?: number;
+  /** Purified hand-off token: optotype chart used at the smart station. */
+  chartMode?: 'HOTV' | 'TUMBLING_E';
+  /** Purified hand-off token: glasses status. */
+  wearsGlasses?: number;
 }
 
 interface QRScannerModalProps {
@@ -63,7 +72,30 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
     if (ageYears !== undefined && (!Number.isInteger(ageYears) || ageYears < 5 || ageYears > 14)) throw new Error('العمر في QR خارج النطاق المسجل (5–14 سنة).');
     if (parentalConsent !== undefined && parentalConsent !== 0 && parentalConsent !== 1) throw new Error('قيمة الموافقة في QR يجب أن تكون 0 أو 1.');
 
-    return { childId, schoolName, schoolSector, gradeLevel, ageYears, gender, parentalConsent, referralPHCC, examinerId };
+    // Purified hand-off token fields.
+    const schoolId = cleanText(data.schoolId, 'معرف المدرسة', 64);
+    const ageMonths = data.ageMonths;
+    if (ageMonths !== undefined && (!Number.isInteger(ageMonths) || ageMonths < 0 || ageMonths > 240)) throw new Error('العمر بالأشهر في QR خارج النطاق المسجل.');
+    const chartMode = data.chartMode;
+    if (chartMode !== undefined && chartMode !== 'HOTV' && chartMode !== 'TUMBLING_E') throw new Error('مخطط الرموز في QR غير معروف.');
+    const wearsGlasses = data.wearsGlasses;
+    if (wearsGlasses !== undefined && wearsGlasses !== 0 && wearsGlasses !== 1) throw new Error('قيمة النظارة في QR يجب أن تكون 0 أو 1.');
+
+    return {
+      childId,
+      schoolName,
+      schoolSector,
+      gradeLevel,
+      ageYears,
+      gender,
+      parentalConsent,
+      referralPHCC,
+      examinerId,
+      schoolId,
+      ageMonths,
+      chartMode,
+      wearsGlasses,
+    };
   };
 
   // Parse QR content flexibly, then validate every field before placing it in the form.
@@ -75,6 +107,19 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
     try {
       if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
         const obj = JSON.parse(trimmed);
+        // Purified station hand-off token (code + demographics only).
+        const handoff = parseHandoffToken(trimmed);
+        if (handoff) {
+          return validateQRData({
+            childId: handoff.childId,
+            schoolId: handoff.schoolId || undefined,
+            ageMonths: handoff.ageMonths,
+            ageYears: Math.round(handoff.ageMonths / 12),
+            gender: handoff.gender === 'F' ? 'أنثى' : 'ذكر',
+            chartMode: handoff.chartMode,
+            wearsGlasses: handoff.wearsGlasses,
+          }, trimmed);
+        }
         return validateQRData({
           childId: obj.childId || obj.id || obj.Child_ID || obj.code,
           schoolName: obj.schoolName || obj.school || obj.School_Name,
@@ -85,6 +130,10 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
           parentalConsent: obj.parentalConsent !== undefined ? Number(obj.parentalConsent) : (obj.consent !== undefined ? Number(obj.consent) : undefined),
           referralPHCC: obj.referralPHCC || obj.phcc || obj.Referral_PHCC,
           examinerId: obj.examinerId || obj.examiner || obj.Examiner_ID,
+          schoolId: obj.schoolId || obj.school_id || undefined,
+          ageMonths: obj.ageMonths !== undefined ? Number(obj.ageMonths) : undefined,
+          chartMode: obj.chartMode === 'HOTV' ? 'HOTV' : obj.chartMode === 'TUMBLING_E' ? 'TUMBLING_E' : undefined,
+          wearsGlasses: obj.wearsGlasses !== undefined ? Number(obj.wearsGlasses) : undefined,
         }, trimmed);
       }
     } catch (e) {

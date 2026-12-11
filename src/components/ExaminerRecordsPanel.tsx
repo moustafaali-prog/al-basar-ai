@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { Download, Users } from 'lucide-react';
+import { Archive, Download, HardDriveDownload, Users } from 'lucide-react';
 
 import type { StudentScreeningRecord } from '../types';
 import { generateSPSS_CSV } from '../utils/acuityMath';
@@ -12,6 +12,10 @@ interface ExaminerRecordsPanelProps {
   ownerId?: string | null;
   /** The stable device identifier of this handset. */
   deviceId?: string | null;
+  /** ISO timestamp of the last local JSON backup export. */
+  lastBackupAt?: string;
+  /** Called right after a JSON backup is written, with its timestamp. */
+  onBackupExported?: (timestamp: string) => void;
 }
 
 /**
@@ -25,6 +29,8 @@ export const ExaminerRecordsPanel: React.FC<ExaminerRecordsPanelProps> = ({
   records,
   ownerId,
   deviceId,
+  lastBackupAt,
+  onBackupExported,
 }) => {
   const { notify } = useFeedback();
 
@@ -37,6 +43,12 @@ export const ExaminerRecordsPanel: React.FC<ExaminerRecordsPanelProps> = ({
         return !record.Owner_ID && !record.Device_ID;
       }),
     [records, ownerId, deviceId],
+  );
+
+  /** Records that are still waiting for the next cloud sync. */
+  const unsyncedCount = useMemo(
+    () => ownRecords.filter((record) => (record._syncStatus ?? 'pending') !== 'synced').length,
+    [ownRecords],
   );
 
   const handleDownload = () => {
@@ -55,6 +67,39 @@ export const ExaminerRecordsPanel: React.FC<ExaminerRecordsPanelProps> = ({
     notify(`تم تصدير ${ownRecords.length} سجل خاص بك إلى ملف CSV (UTF-8 BOM).`, 'success');
   };
 
+  /**
+   * One-tap JSON backup.
+   *
+   * The backup is the examiner's own safety net: it stays on the phone (or in
+   * any cloud drive the examiner chooses) and can be re-imported from the
+   * master database screen at any time.
+   */
+  const handleBackup = () => {
+    if (ownRecords.length === 0) {
+      notify('لا توجد سجلات لنسخها احتياطياً بعد.', 'info');
+      return;
+    }
+    const timestamp = new Date().toISOString();
+    const payload = JSON.stringify(
+      { format: 'albasar-backup-v5.2', exportedAt: timestamp, records: ownRecords },
+      null,
+      2,
+    );
+    const blob = new Blob([payload], { type: 'application/json;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `AlBasar_Backup_${new Date().toISOString().slice(0, 10)}.json`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    onBackupExported?.(timestamp);
+    notify(`تم إنشاء نسخة احتياطية (${ownRecords.length} سجل).`, 'success');
+  };
+
+  const backupLabel = lastBackupAt
+    ? new Date(lastBackupAt).toLocaleString('ar-IQ', { dateStyle: 'short', timeStyle: 'short' })
+    : 'لم تُنشأ بعد';
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -65,15 +110,42 @@ export const ExaminerRecordsPanel: React.FC<ExaminerRecordsPanelProps> = ({
             {ownRecords.length}
           </span>
         </div>
-        <button
-          type="button"
-          onClick={handleDownload}
-          disabled={ownRecords.length === 0}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-blue-700 px-4 py-2 text-xs font-bold text-white hover:bg-blue-800 disabled:opacity-50 transition"
-        >
-          <Download size={14} aria-hidden="true" />
-          تنزيل سجلاتي (CSV / SPSS)
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold ${
+              unsyncedCount > 0 ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'
+            }`}
+            title={unsyncedCount > 0 ? 'سجلات بانتظار المزامنة السحابية' : 'كل السجلات مزامنة'}
+          >
+            <HardDriveDownload size={13} aria-hidden="true" />
+            غير مزامن: {unsyncedCount}
+          </span>
+          <span
+            className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-bold text-slate-600"
+            title="تاريخ آخر نسخة احتياطية محلية"
+          >
+            <Archive size={13} aria-hidden="true" />
+            آخر نسخة: {backupLabel}
+          </span>
+          <button
+            type="button"
+            onClick={handleBackup}
+            disabled={ownRecords.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition"
+          >
+            <Archive size={14} aria-hidden="true" />
+            نسخة JSON
+          </button>
+          <button
+            type="button"
+            onClick={handleDownload}
+            disabled={ownRecords.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-blue-700 px-4 py-2 text-xs font-bold text-white hover:bg-blue-800 disabled:opacity-50 transition"
+          >
+            <Download size={14} aria-hidden="true" />
+            تنزيل سجلاتي (CSV / SPSS)
+          </button>
+        </div>
       </div>
 
       {ownRecords.length === 0 ? (

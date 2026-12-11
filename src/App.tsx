@@ -69,6 +69,17 @@ import {
   getEyePhoto,
   saveEyePhoto,
 } from './utils/eyePhotoStore';
+import {
+  clearRecords as clearIndexedRecords,
+  deleteRecord as deleteIndexedRecord,
+  loadAllRecords,
+  saveRecords as saveIndexedRecords,
+} from './utils/recordStore';
+import {
+  APP_BUILD_VERSION,
+  detectDeviceEnvironment,
+  schoolIdFromName,
+} from './utils/deviceEnvironment';
 
 import { useFeedback } from './components/FeedbackProvider';
 import { isSupabaseConfigured } from './utils/supabaseConfig';
@@ -365,19 +376,22 @@ export default function App() {
    * record payload in localStorage never grows past a few kilobytes.
    */
   const [eyePhoto, setEyePhoto] = useState<{ blob: Blob; dataUrl: string } | null>(null);
+  /** Number of usable captures in the current session (retries = attempts - 1). */
+  const [captureAttemptCount, setCaptureAttemptCount] = useState<number>(0);
+  /** ISO timestamp of the first entry into Step 3 (ocular biometry timing). */
+  const [biometryStartedAt, setBiometryStartedAt] = useState<string>('');
 
   // Database state
-  const [records, setRecords] = useState<StudentScreeningRecord[]>(() => {
-    const saved = localStorage.getItem('albasar_master_records_v3');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      } catch (e) {
-        // Fallback
-      }
+  const [records, setRecords] = useState<StudentScreeningRecord[]>([]);
+  /** True once the local dataset has been hydrated from IndexedDB/localStorage. */
+  const [recordsReady, setRecordsReady] = useState<boolean>(false);
+  /** ISO timestamp of the last local JSON backup export. */
+  const [lastBackupAt, setLastBackupAt] = useState<string>(() => {
+    try {
+      return localStorage.getItem('albasar_last_backup_at') ?? '';
+    } catch {
+      return '';
     }
-    return [];
   });
 
   const [isOnline, setIsOnline] = useState<boolean>(typeof navigator !== 'undefined' ? navigator.onLine : true);
@@ -409,6 +423,8 @@ export default function App() {
    */
   const cloudAuthUnsubscribeRef = useRef<(() => void) | null>(null);
   const cloudAuthSubscribingRef = useRef(false);
+  /** Guards against two concurrent cloud uploads of the same rows. */
+  const syncInFlightRef = useRef(false);
 
   const ensureCloudAuthSubscription = useCallback(async () => {
     if (cloudAuthUnsubscribeRef.current || cloudAuthSubscribingRef.current) return;
@@ -489,6 +505,24 @@ export default function App() {
       window.removeEventListener('offline', updateOnline);
     };
   }, []);
+
+  /**
+   * Auto-retry when the device comes back online.
+   *
+   * Records captured offline stay `pending` in the local store; the moment the
+   * connection returns they are pushed to the supervisor cloud — no manual
+   * "sync" tap and no stale `_syncStatus`.
+   */
+  useEffect(() => {
+    if (!isOnline) return;
+    if (!cloudUser || cloudUser.id.startsWith('local-')) return;
+    if (!records.some((record) => record._syncStatus !== 'synced')) return;
+    const timer = window.setTimeout(() => {
+      void syncLocalRecordsToCloud(true);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOnline, cloudUser?.id]);
 
   // Dismiss the compact account popover on an outside click or Escape.
   useEffect(() => {
@@ -675,15 +709,117 @@ export default function App() {
     gradeLevel,
   ]);
 
-  const persistRecords = (next: StudentScreeningRecord[]): boolean => {
+  /**
+   * Local master dataset helpers.
+   *
+   * The dataset lives in **IndexedDB** (`albasar_master_db`) because the
+   * 5 MB `localStorage` quota is easily exceeded by a busy school morning and
+   * a failed write would silently lose a child's record.
+   *
+   * `localStorage` is kept as a *mirror* (and as the fallback store when
+   * IndexedDB is unavailable, e.g. iOS private browsing). The migration below
+   * copies every legacy record into IndexedDB **without deleting anything**,
+   * so an upgrade can never lose a single student record.
+   */
+  const readLocalMirror = (): StudentScreeningRecord[] => {
+    try {
+      const saved = localStorage.getItem('albasar_master_records_v3');
+      if (!saved) return [];
+      const parsed = JSON.parse(saved);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter((row) => row && typeof row === 'object' && typeof row.Child_ID === 'string');
+    } catch {
+      return [];
+    }
+  };
+
+  const writeLocalMirror = (next: StudentScreeningRecord[]): boolean => {
     try {
       localStorage.setItem('albasar_master_records_v3', JSON.stringify(next));
       return true;
     } catch {
-      notify('تعذر حفظ البيانات محلياً؛ لم تُعتمد التغييرات. تحقق من مساحة التخزين وصدّر نسخة احتياطية.', 'error');
+      // Quota exceeded (5 MB) — IndexedDB still holds the full dataset.
       return false;
     }
   };
+
+  /**
+   * Merge two record lists by `Child_ID`.
+   *
+   * A record that is still `pending` always wins over a `synced` copy, so an
+   * offline edit can never be overwritten by an older cloud snapshot.
+   */
+  const mergeRecordLists = (
+    primary: StudentScreeningRecord[],
+    secondary: StudentScreeningRecord[],
+  ): StudentScreeningRecord[] => {
+    const merged = new Map<string, StudentScreeningRecord>();
+    for (const record of [...primary, ...secondary]) {
+      if (!record || typeof record.Child_ID !== 'string') continue;
+      const key = record.Child_ID.trim();
+      if (!key) continue;
+      const existing = merged.get(key);
+      if (!existing) {
+        merged.set(key, record);
+        continue;
+      }
+      const existingPending = existing._syncStatus !== 'synced';
+      const incomingPending = record._syncStatus !== 'synced';
+      merged.set(key, incomingPending && !existingPending ? record : existing);
+    }
+    return Array.from(merged.values());
+  };
+
+  /**
+   * Persist the whole dataset.
+   *
+   * IndexedDB is the primary store; the `localStorage` mirror is best-effort.
+   * The function resolves to `true` when **either** store accepted the write,
+   * so a full mirror never blocks the clinical workflow.
+   */
+  const persistRecords = async (next: StudentScreeningRecord[]): Promise<boolean> => {
+    const mirrored = writeLocalMirror(next);
+    const indexed = await saveIndexedRecords(next).catch(() => false);
+    if (!indexed && !mirrored) {
+      notify('تعذر حفظ البيانات محلياً؛ لم تُعتمد التغييرات. تحقق من مساحة التخزين وصدّر نسخة احتياطية.', 'error');
+      return false;
+    }
+    return true;
+  };
+
+  /**
+   * Hydrate the local dataset on mount: read IndexedDB, merge the legacy
+   * `localStorage` mirror into it (migration) and write the union back.
+   *
+   * Nothing is ever deleted from the legacy key during the migration, so a
+   * browser crash mid-migration cannot lose data.
+   */
+  useEffect(() => {
+    let cancelled = false;
+    const hydrate = async () => {
+      const localRows = readLocalMirror();
+      const indexedRows = await loadAllRecords().catch(() => null);
+      if (cancelled) return;
+
+      if (indexedRows === null) {
+        // IndexedDB unavailable (private mode / blocked storage): keep using
+        // the localStorage mirror exactly as before.
+        setRecords(localRows);
+        setRecordsReady(true);
+        return;
+      }
+
+      const merged = mergeRecordLists(indexedRows, localRows);
+      setRecords(merged);
+      await persistRecords(merged).catch(() => false);
+      if (!cancelled) setRecordsReady(true);
+    };
+    void hydrate();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   /**
    * Push every pending record to Supabase. `compact` is used by the one-tap
@@ -696,6 +832,16 @@ export default function App() {
     }
     if (!isSupabaseConfigured()) {
       notify('سحابة المشرف غير مُعدة. راجع إعدادات Supabase في لوحة المشرف.', 'info');
+      return;
+    }
+
+    /**
+     * Concurrency guard: a second tap (or the automatic online retry) must
+     * never start a parallel upload of the same rows, which would leave a
+     * stale `_syncStatus` behind.
+     */
+    if (syncInFlightRef.current) {
+      if (!compact) notify('المزامنة قيد التنفيذ بالفعل.', 'info');
       return;
     }
 
@@ -727,6 +873,7 @@ export default function App() {
     }
 
     setIsSyncing(true);
+    syncInFlightRef.current = true;
     try {
       const pending = records.filter(r => r._syncStatus !== 'synced');
       if (pending.length === 0) {
@@ -763,7 +910,7 @@ export default function App() {
 
       if (syncedCount > 0) {
         const next = records.map(r => syncedIds.has(r.Child_ID) ? { ...r, _syncStatus: 'synced' as const } : r);
-        if (persistRecords(next)) setRecords(next);
+        if (await persistRecords(next)) setRecords(next);
         const failedCount = pending.length - syncedCount;
         const droppedNote = droppedColumns.size > 0
           ? ` حقول غير موجودة في جدول Supabase وتم تجاوزها: ${Array.from(droppedColumns).join('، ')}. نفّذ supabase/schema.sql لتفعيلها.`
@@ -794,6 +941,7 @@ export default function App() {
       console.error(e);
       notify(`خطأ أثناء المزامنة: ${e instanceof Error ? e.message : String(e)}`, 'error');
     } finally {
+      syncInFlightRef.current = false;
       setIsSyncing(false);
     }
   };
@@ -825,7 +973,7 @@ export default function App() {
         if (idx >= 0) merged[idx] = rec;
         else merged.push(rec);
       }
-      if (persistRecords(merged)) setRecords(merged);
+      if (await persistRecords(merged)) setRecords(merged);
       notify(`تم سحب ${incoming.length} سجل من السحابة ودمجها محلياً.`, 'success');
     } catch (e) {
       console.error(e);
@@ -845,14 +993,14 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [adminOpen, adminPanel, isAdminSession]);
 
-  const handleUpdateRecord = (updated: StudentScreeningRecord) => {
+  const handleUpdateRecord = async (updated: StudentScreeningRecord) => {
     const pendingRecord: StudentScreeningRecord = { ...updated, _syncStatus: 'pending' };
     const updatedList = records.map((r) => (r.Child_ID === updated.Child_ID ? pendingRecord : r));
-    if (!persistRecords(updatedList)) return;
+    if (!(await persistRecords(updatedList))) return;
     setRecords(updatedList);
   };
 
-  const handleImportRecords = (incoming: StudentScreeningRecord[]) => {
+  const handleImportRecords = async (incoming: StudentScreeningRecord[]) => {
     const analysis = analyzeRecordMerge(records, incoming);
     if (analysis.conflicts.length) {
       notify(`تغيرت البيانات أثناء مراجعة الملف؛ أُلغي الدمج بسبب تعارض المعرفات: ${analysis.conflicts.slice(0, 5).join('، ')}.`, 'error');
@@ -862,7 +1010,7 @@ export default function App() {
       ...analysis.additions.map(r => ({ ...r, _syncStatus: 'pending' as const })),
       ...records,
     ];
-    if (!persistRecords(updated)) return;
+    if (!(await persistRecords(updated))) return;
     setRecords(updated);
     notify(`اكتمل الدمج: أضيف ${analysis.additions.length} سجل محلياً.`, 'success');
   };
@@ -878,9 +1026,9 @@ export default function App() {
       try {
         localStorage.removeItem('albasar_master_records_v3');
       } catch {
-        notify('تعذر حذف السجلات من التخزين المحلي.', 'error');
-        return;
+        // A blocked localStorage must not prevent clearing IndexedDB.
       }
+      await clearIndexedRecords().catch(() => undefined);
       setRecords([]);
       notify('حُذفت السجلات من التخزين المحلي لهذا المتصفح.', 'success');
     }
@@ -1059,6 +1207,8 @@ export default function App() {
     setExternalEyeOther('');
     setExternalEyeScreened(false);
     setEyePhoto(null);
+    setCaptureAttemptCount(0);
+    setBiometryStartedAt('');
   };
 
   // Typing (or QR-scanning) a BAB-xxx code re-assigns the counterbalanced
@@ -1163,6 +1313,27 @@ export default function App() {
       ? (whoPreScreen as WHOPreScreenResponses)
       : undefined;
 
+    /* ------------------------------------------------------------------ *
+     * Protocol v5.2 — automatic provenance (zero manual typing)
+     * ------------------------------------------------------------------ */
+    const environment = detectDeviceEnvironment();
+    const cvEngineVersion = await import('./utils/ocularImageAnalysis')
+      .then((module) => module.CV_ENGINE_VERSION)
+      .catch(() => 'ocularImageAnalysis-v5.2-classical');
+
+    // Step 3 (ocular biometry) duration — the smart acuity stopwatch only
+    // covers Step 2, so the total smart time is Step 2 + Step 3.
+    const biometrySeconds = biometryStartedAt
+      ? Math.max(0, (Date.now() - Date.parse(biometryStartedAt)) / 1000)
+      : 0;
+
+    // Blur tier used by the counselling card: 1 = mild, 2 = moderate, 3 = severe.
+    const worseSmart = worseEyeLogMAR(odLog, osLog);
+    const blurCardTier = worseSmart === null ? 1 : worseSmart >= 0.30 ? 3 : worseSmart >= 0.20 ? 2 : 1;
+
+    // Counterbalanced block label (A/B) mirrors the crossover assignment.
+    const randomBlockSeq = crossoverSequence === 'PAPER_FIRST' ? 'BLOCK_A' : 'BLOCK_B';
+
     const newRecord: StudentScreeningRecord = {
       Child_ID: childId.trim() || 'BAB-Unknown',
       // IRB Option A: no child name is ever written to the record.
@@ -1182,10 +1353,26 @@ export default function App() {
       Examination_Date: new Date().toISOString(),
       School_Name: schoolName,
       School_Sector: schoolSector,
+      School_ID: schoolIdFromName(schoolName),
+      School_Coverage_Mode: schoolSector.includes('ريفي') ? 'RURAL' : schoolSector.includes('أهلي') ? 'PRIVATE' : 'URBAN',
       Grade_Level: gradeLevel,
       Age_Years: ageYears,
+      Age_Months: ageYears * 12,
       Gender: gender,
       Wears_Glasses: wearsGlasses,
+      Baseline_Spectacle_Source: whoPreScreen.spectacles || 'UNKNOWN',
+      Random_Block_Seq: randomBlockSeq,
+      Exam_Period_AI: 'AI_PERIOD_1',
+      Optotype_Chart_AgeRule: chartMode === 'HOTV' ? 'HOTV_MATCHING_CARD' : 'TUMBLING_E_DIRECTION',
+      Device_Model: environment.Device_Model,
+      OS_Version: environment.OS_Version,
+      Browser_Version: environment.Browser_Version,
+      App_Build_Version: APP_BUILD_VERSION,
+      CV_Engine_Version: cvEngineVersion,
+      Calibration_Date_Operator: calibration.lastCalibratedDate || '',
+      Calib_Session_Valid: calibration.isCalibrated ? 1 : 0,
+      Calib_pxPerMM: calibration.isCalibrated ? round2(calibration.pxPerMM) : null,
+      Testing_Dist_m: calibration.testingDistanceMeters ?? 2.0,
       WHO_PreScreen: whoPreScreenResponses,
       WHO_Screening: {
         examinerId: smartExaminerId.trim(),
@@ -1223,6 +1410,8 @@ export default function App() {
       Smart_LogMAR_Worse: round2(worseEyeLogMAR(odLog, osLog)),
       Smart_IOD_LogMAR: iod,
       Smart_Time_Sec: smartTimeSec,
+      Smart_Acuity_Time_Sec: smartTimeSec,
+      Smart_Total_Time_Sec: Math.round((smartTimeSec + biometrySeconds) * 10) / 10,
       Smart_Acuity_Refer_6_12: smartAcuityRefer6_12(smartOd, smartOs),
       Smart_Acuity_Refer_6_9_5: smartAcuityRefer6_9_5(smartOd, smartOs),
       Smart_Untestable_Flag: smartUntestable ? 1 : 0,
@@ -1233,6 +1422,10 @@ export default function App() {
       Triage_Ocular_Flag: consentRefusedPhoto ? 0 : triageOcularFlag,
       AI_Quality_Flag: consentRefusedPhoto ? 0 : (aiQualityFlag || 3),
       CV_Capture_Method: cvCaptureMethod,
+      CV_Strabismus_Flag: consentRefusedPhoto ? 0 : (triageOcularFlag === 1 || triageOcularFlag === 3 ? 1 : 0),
+      CV_Ptosis_Flag: consentRefusedPhoto ? 0 : (triageOcularFlag === 2 || triageOcularFlag === 3 ? 1 : 0),
+      CV_Failure_Retry_Count: Math.max(0, captureAttemptCount - 1),
+      Blur_Card_Tier: blurCardTier,
       Asthenopia_Score: asthenopiaScore,
       Final_Triage_Referral: actualReferral,
       AlBasar_Composite_Refer_6_12: compositeRefer,
@@ -1242,10 +1435,25 @@ export default function App() {
       FollowUp_Status: 0,
       Spectacles_Prescribed_Fitted: 0,
       Gold_Standard_Confirmed: 99,
+      Ref_Specialist_ID: '',
+      Ref_Target_Acuity_Refractive: 9,
+      Ref_Target_Strabismus: 9,
+      Ref_Target_Ptosis: 9,
+      Ref_Target_External_Eye: 9,
+      FollowUp_Attendance_Status: 9,
+      FollowUp_Provider_Type: 0,
+      FollowUp_Diagnostic_Done: 0,
+      FollowUp_Transfer_Dropout_Flag: 0,
+      FollowUp_Phone_Attempts: 0,
+      Tier2_Cycloplegic_Done: 0,
+      Spectacles_Prescribed: 0,
+      Spectacles_Dispensed_Source: 0,
+      Days_to_Dispensing: null,
+      Academic_Status_Note: '',
     };
 
     const updated = [newRecord, ...records];
-    if (!persistRecords(updated)) return;
+    if (!(await persistRecords(updated))) return;
 
     setRecords(updated);
 
@@ -1492,6 +1700,19 @@ export default function App() {
     window.scrollTo({ top: 0, behavior });
     document.getElementById('main-content')?.scrollIntoView({ block: 'start', behavior });
   }, [activeTab]);
+
+  /**
+   * Step 3 timing.
+   *
+   * The smart stopwatch covers the acuity station only; the protocol needs a
+   * separate "smart total" (Steps 2 + 3), so the moment the examiner enters
+   * the biometry station is stamped here — automatically, with no extra tap.
+   */
+  useEffect(() => {
+    if (activeTab === 'biometry' && !biometryStartedAt) {
+      setBiometryStartedAt(new Date().toISOString());
+    }
+  }, [activeTab, biometryStartedAt]);
 
   const proceedFromRegistration = () => {
     if (!registrationReady) {
@@ -1963,6 +2184,9 @@ export default function App() {
                   setPaperTimeSec={setPaperTimeSec}
                   referralPHCC={referralPHCC}
                   setReferralPHCC={setReferralPHCC}
+                  schoolId={schoolIdFromName(schoolName)}
+                  chartMode={chartMode}
+                  onChartModeChange={setChartMode}
                   onProceedToSmartStation={proceedFromRegistration}
                   onGenerateNextId={() => generateNextId()}
                   onQRScannerOpenChange={setQrScannerOpen}
@@ -2027,7 +2251,10 @@ export default function App() {
                   setExternalEyeOther={setExternalEyeOther}
                   externalEyeScreened={externalEyeScreened}
                   setExternalEyeScreened={setExternalEyeScreened}
-                  onEyePhotoCaptured={(photo) => setEyePhoto(photo)}
+                  onEyePhotoCaptured={(photo) => {
+                     setEyePhoto(photo);
+                     setCaptureAttemptCount((count) => count + 1);
+                   }}
                   consentFlashPhoto={consentFlashPhoto}
                   onProceedToCDSS={() => navigateToTab('cdss')}
                      />
@@ -2334,6 +2561,15 @@ export default function App() {
                           records={records}
                           ownerId={cloudUser?.id ?? null}
                           deviceId={examinerProfile?.deviceId ?? null}
+                          lastBackupAt={lastBackupAt}
+                          onBackupExported={(timestamp) => {
+                            setLastBackupAt(timestamp);
+                            try {
+                              localStorage.setItem('albasar_last_backup_at', timestamp);
+                            } catch {
+                              // The timestamp is a convenience only.
+                            }
+                          }}
                         />
                       )}
                     </Suspense>

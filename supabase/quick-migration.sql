@@ -64,7 +64,53 @@ begin
     add column if not exists owner_id uuid default auth.uid(),
     add column if not exists examiner_full_name text,
     add column if not exists device_id text,
-    add column if not exists examination_date timestamptz;
+    add column if not exists examination_date timestamptz,
+    -- Protocol v5.2 — provenance / environment
+    add column if not exists school_id text,
+    add column if not exists school_coverage_mode text,
+    add column if not exists device_model text,
+    add column if not exists os_version text,
+    add column if not exists browser_version text,
+    add column if not exists app_build_version text,
+    add column if not exists cv_engine_version text,
+    add column if not exists calibration_date_operator text,
+    add column if not exists calib_session_valid integer,
+    add column if not exists calib_px_per_mm numeric(6, 3),
+    add column if not exists testing_dist_m numeric(6, 3),
+    add column if not exists ambient_lux numeric(10, 2),
+    add column if not exists screen_luminance_cd_m2 numeric(10, 2),
+    -- Protocol v5.2 — consent / demographics / randomization
+    add column if not exists age_months integer,
+    add column if not exists baseline_spectacle_source text,
+    add column if not exists random_block_seq text,
+    add column if not exists exam_period_ai text,
+    add column if not exists optotype_chart_agerule text,
+    -- Protocol v5.2 — acuity / timers
+    add column if not exists smart_acuity_time_sec numeric,
+    add column if not exists smart_total_time_sec numeric,
+    -- Protocol v5.2 — CV / triage
+    add column if not exists cv_capture_method integer,
+    add column if not exists cv_strabismus_flag integer,
+    add column if not exists cv_ptosis_flag integer,
+    add column if not exists cv_failure_retry_count integer,
+    add column if not exists blur_card_tier integer,
+    -- Protocol v5.2 — reference standard domains
+    add column if not exists ref_specialist_id text,
+    add column if not exists ref_target_acuity_refractive integer,
+    add column if not exists ref_target_strabismus integer,
+    add column if not exists ref_target_ptosis integer,
+    add column if not exists ref_target_external_eye integer,
+    -- Protocol v5.2 — granular Visit-2 follow-up
+    add column if not exists followup_attendance_status integer,
+    add column if not exists followup_provider_type integer,
+    add column if not exists followup_diagnostic_done integer,
+    add column if not exists followup_transfer_dropout_flag integer,
+    add column if not exists followup_phone_attempts integer,
+    add column if not exists tier2_cycloplegic_done integer,
+    add column if not exists spectacles_prescribed integer,
+    add column if not exists spectacles_dispensed_source integer,
+    add column if not exists days_to_dispensing integer,
+    add column if not exists academic_status_note text;
 
   alter table public.student_screening_records enable row level security;
 
