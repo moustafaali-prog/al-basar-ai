@@ -1,11 +1,51 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Eye, Maximize2, Minimize2 } from 'lucide-react';
+import { AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Eye, Maximize2, Minimize2, RotateCcw, X } from 'lucide-react';
 import { CalibrationData } from '../types';
 import { SNELLEN_LADDER, UNTESTABLE_ACUITY_LABEL, getOptotypePixelSize } from '../utils/acuityMath';
 import { useFeedback } from './FeedbackProvider';
 import { WashoutTimer } from './WashoutTimer';
 
 type ChartMode = 'HOTV' | 'TUMBLING_E';
+
+/**
+ * Singleton AudioContext for iOS Safari compatibility.
+ * iOS limits AudioContexts created per user interaction, so we reuse one.
+ */
+let audioContextSingleton: AudioContext | null = null;
+const getAudioContext = (): AudioContext | null => {
+  if (!audioContextSingleton) {
+    try {
+      audioContextSingleton = new (window.AudioContext || (window as any).webkitAudioContext)();
+    } catch {
+      return null;
+    }
+  }
+  if (audioContextSingleton.state === 'suspended') {
+    audioContextSingleton.resume();
+  }
+  return audioContextSingleton;
+};
+
+const playTone = (frequency: number, duration = 0.08, volume = 0.03) => {
+  try {
+    const context = getAudioContext();
+    if (!context) return;
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    oscillator.type = 'sine';
+    oscillator.frequency.value = frequency;
+    gain.gain.setValueAtTime(0.0001, context.currentTime);
+    gain.gain.exponentialRampToValueAtTime(volume, context.currentTime + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, context.currentTime + duration);
+    oscillator.connect(gain);
+    gain.connect(context.destination);
+    oscillator.start();
+    oscillator.stop(context.currentTime + duration + 0.02);
+    oscillator.onended = () => {
+      // Don't close singleton context; reuse it
+    };
+  } catch {}
+};
 
 interface AdaptiveAcuityProps {
   calibration: CalibrationData;
@@ -37,29 +77,6 @@ const HOTV_LETTERS = ['H', 'O', 'T', 'V'] as const;
  * is the last line that was actually completed — not a skipped fast-track
  * approximation. Four-alternative guessing passes a line by chance only ~5%.
  */
-const CORRECT_TO_PASS_LINE = 3;
-const WRONG_TO_FAIL_LINE = 2;
-
-const playTone = (frequency: number, duration = 0.08, volume = 0.03) => {
-  try {
-    const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
-    if (!AudioContextClass) return;
-    const context = new AudioContextClass();
-    const oscillator = context.createOscillator();
-    const gain = context.createGain();
-    oscillator.type = 'sine';
-    oscillator.frequency.value = frequency;
-    gain.gain.setValueAtTime(0.0001, context.currentTime);
-    gain.gain.exponentialRampToValueAtTime(volume, context.currentTime + 0.01);
-    gain.gain.exponentialRampToValueAtTime(0.0001, context.currentTime + duration);
-    oscillator.connect(gain);
-    gain.connect(context.destination);
-    oscillator.start();
-    oscillator.stop(context.currentTime + duration + 0.02);
-    oscillator.onended = () => context.close();
-  } catch {}
-};
-
 /** Pleasant high confirmation chime for every recorded response. */
 const playResponseChime = () => playTone(1046.5, 0.07, 0.03);
 
@@ -68,6 +85,26 @@ const playEyeCompletedChime = () => {
   playTone(784, 0.1, 0.035);
   window.setTimeout(() => playTone(1174.7, 0.16, 0.04), 115);
 };
+
+/** History record for 1-step undo. */
+interface HistoryRecord {
+  stepIndex: number;
+  correctCount: number;
+  wrongCount: number;
+  orientation: number;
+  targetLetter: string;
+}
+
+const HISTORY_MAX_DEPTH = 1;
+
+/** Per-eye line criterion: the child reads up to four optotypes on the current
+ * line; three correct answers pass the line, two wrong answers fail it.
+ * Every line from 6/60 upwards is presented in order, so the recorded acuity
+ * is the last line that was actually completed — not a skipped fast-track
+ * approximation. Four-alternative guessing passes a line by chance only ~5%.
+ */
+const CORRECT_TO_PASS_LINE = 3;
+const WRONG_TO_FAIL_LINE = 2;
 
 export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
   calibration,
@@ -109,11 +146,15 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
   const [feedbackEffect, setFeedbackEffect] = useState<'correct' | 'wrong' | null>(null);
   const [timerActive, setTimerActive] = useState<boolean>(false);
   const [clinicalFullscreen, setClinicalFullscreen] = useState<boolean>(false);
+  /** History stack for 1-step undo. */
+  const [historyStack, setHistoryStack] = useState<HistoryRecord[]>([]);
+  
   const [swipeLetter, setSwipeLetter] = useState<string>('H');
   const [swipeArmed, setSwipeArmed] = useState<boolean>(false);
   const mode = chartMode;
   const timerStartRef = useRef<number>(0);
   const pointerStartRef = useRef<{ id: number; x: number; y: number } | null>(null);
+  const pendingUndoRef = useRef(false);
 
   useEffect(() => {
     if (!clinicalFullscreen) return;
@@ -294,8 +335,7 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
     setClinicalFullscreen(true);
   };
 
-  /**
-   * Complete per-eye line test.
+  /** Complete per-eye line test.
    *
    * Every line from 6/60 upwards is presented in order. A line is passed with
    * 3 correct answers out of at most 4 optotypes, and failed by 2 wrong answers
@@ -309,6 +349,15 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
       return;
     }
     if (activeEye === 'COMPLETED' || awaitingStart || awaitingEyeSwitch) return;
+
+    // Save current state for undo before processing this response
+    const currentRecord: HistoryRecord = {
+      stepIndex,
+      correctCount,
+      wrongCount,
+      orientation,
+      targetLetter,
+    };
 
     const newCorrect = isCorrect ? correctCount + 1 : correctCount;
     const newWrong = isCorrect ? wrongCount : wrongCount + 1;
@@ -346,7 +395,38 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
     }
 
     // One wrong answer: the line can still be passed with three correct ones.
+    // Store in history for potential undo
+    setHistoryStack([currentRecord, { stepIndex, correctCount: newCorrect, wrongCount: newWrong, orientation, targetLetter }]);
     pickRandomTarget();
+  };
+
+  /** Undo the last response - used for nurse mis-tap recovery */
+  const undoLastResponse = () => {
+    if (pendingUndoRef.current || historyStack.length === 0) return;
+    if (activeEye === 'COMPLETED' || awaitingStart || awaitingEyeSwitch) return;
+    
+    pendingUndoRef.current = true;
+    const lastRecord = historyStack[historyStack.length - 1];
+    
+    // Vibrate and play reverse chime
+    navigator.vibrate?.([20, 40, 20]);
+    
+    // Restore state
+    setStepIndex(lastRecord.stepIndex);
+    setCorrectCount(lastRecord.correctCount);
+    setWrongCount(lastRecord.wrongCount);
+    setOrientation(lastRecord.orientation);
+    setTargetLetter(lastRecord.targetLetter);
+    
+    // Clear history
+    setHistoryStack([]);
+    
+    notify('تم إلغاء الإجابة الأخيرة', 'info');
+    
+    // Reset flag after animation
+    setTimeout(() => {
+      pendingUndoRef.current = false;
+    }, 300);
   };
 
   const flashFeedback = (isCorrect: boolean) => {
@@ -502,38 +582,107 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
 
   return (
     <div className={`who-eyes-step2 min-h-screen bg-neutral-950 text-white flex flex-col${clinicalFullscreen ? ' is-clinical-fullscreen' : ''}`}>
-      {/* Top bar */}
-      {!clinicalFullscreen && (
-      <header className="acuity-header flex items-center justify-between px-4 py-3 border-b border-white/10">
-        <div className="acuity-header__lead flex items-center gap-3">
-          <WashoutTimer variant="dark" />
-        </div>
-        <div className="acuity-header__actions flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => onChartModeChange(mode === 'TUMBLING_E' ? 'HOTV' : 'TUMBLING_E')}
-            disabled={smartExaminerLocked}
-            className="px-3 py-1.5 rounded-full bg-white/10 text-xs font-bold disabled:opacity-40"
-            aria-label={mode === 'TUMBLING_E' ? 'التبديل إلى أحرف HOTV' : 'التبديل إلى حرف E'}
-          >
-            {mode === 'TUMBLING_E' ? 'HOTV' : 'E'}
-          </button>
-          <button
-            type="button"
-            onClick={() => setClinicalFullscreen((value) => !value)}
-            className="acuity-fullscreen-toggle"
-            aria-pressed={clinicalFullscreen}
-            aria-label={clinicalFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
-            title={clinicalFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
-          >
-            <Maximize2 size={17} aria-hidden="true" />
-          </button>
-        </div>
-      </header>
+      {/* Clinical Cockpit Top Bar (only during active testing) */}
+      {!awaitingStart && !awaitingEyeSwitch && activeEye !== 'COMPLETED' && (
+        <header className="acuity-clinical-top-bar flex items-center justify-between px-3 py-2 border-b border-white/10 bg-neutral-900/80 backdrop-blur" style={{ height: '52px', minHeight: '48px' }}>
+          {/* Active eye pill */}
+          <div className="acuity-eye-pill flex items-center gap-2 bg-blue-900/50 border border-blue-500/30 px-3 py-1 rounded-full">
+            <Eye size={14} aria-hidden="true" />
+            <span className="font-bold text-sm">{activeEye}</span>
+          </div>
+          
+          {/* Compact progress and current line info */}
+          <div className="acuity-test-info flex items-center gap-3 text-xs">
+            <span className="acuity-line-pill bg-green-900/30 border border-green-500/30 px-2 py-0.5 rounded">
+              {currentStep.snellen}
+            </span>
+            <span className="text-white/70">{stepIndex + 1}/{SNELLEN_LADDER.length}</span>
+          </div>
+          
+          {/* Trial dots (visual feedback) */}
+          <div className="acuity-trial-dots flex items-center gap-1">
+            {[...Array(3)].map((_, i) => (
+              <i key={`pass-${i}`} className={i < correctCount ? 'is-pass-dot' : 'is-pending-dot'} />
+            ))}
+            {[...Array(2)].map((_, i) => (
+              <i key={`miss-${i}`} className={i < wrongCount ? 'is-wrong-dot' : 'is-pending-dot'} />
+            ))}
+          </div>
+          
+          {/* Action buttons */}
+          <div className="acuity-top-actions flex items-center gap-1">
+            {/* Undo button */}
+            <button
+              type="button"
+              onClick={undoLastResponse}
+              disabled={historyStack.length === 0 || pendingUndoRef.current}
+              className="acuity-top-btn"
+              aria-label="إلغاء الإجابة الأخيرة"
+              title="إلغاء الإجابة الأخيرة"
+            >
+              <RotateCcw size={18} />
+            </button>
+            
+            {/* Untestable 88 button */}
+            <button
+              type="button"
+              onClick={recordUntestable}
+              className="acuity-88-top-btn"
+              aria-label="رمز 88 — غير قابل للفحص"
+              title="رمز 88 — غير قابل للفحص"
+              onPointerDown={(e) => e.stopPropagation()}
+              onPointerUp={(e) => e.stopPropagation()}
+            >
+              88
+            </button>
+            
+            {/* Exit/Pause button */}
+            <button
+              type="button"
+              onClick={() => setClinicalFullscreen(false)}
+              className="acuity-exit-btn"
+              aria-label="إنهاء الفحص"
+              title="إنهاء الفحص"
+              onPointerDown={(e) => e.stopPropagation()}
+              onPointerUp={(e) => e.stopPropagation()}
+            >
+              <X size={18} />
+            </button>
+          </div>
+        </header>
+      )}
+
+      {/* Top bar (non-fullscreen, for non-testing states) */}
+      {!awaitingStart && !awaitingEyeSwitch && activeEye !== 'COMPLETED' && !clinicalFullscreen && (
+        <header className="acuity-header flex items-center justify-between px-4 py-3 border-b border-white/10">
+          <div className="acuity-header__lead flex items-center gap-3">
+            <WashoutTimer variant="dark" />
+          </div>
+          <div className="acuity-header__actions flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onChartModeChange(mode === 'TUMBLING_E' ? 'HOTV' : 'TUMBLING_E')}
+              disabled={smartExaminerLocked}
+              className="px-3 py-1.5 rounded-full bg-white/10 text-xs font-bold disabled:opacity-40"
+              aria-label={mode === 'TUMBLING_E' ? 'التبديل إلى أحرف HOTV' : 'التبديل إلى حرف E'}
+            >
+              {mode === 'TUMBLING_E' ? 'HOTV' : 'E'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setClinicalFullscreen((value) => !value)}
+              className="acuity-fullscreen-toggle"
+              aria-pressed={clinicalFullscreen}
+              aria-label={clinicalFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
+            >
+              <Maximize2 size={17} aria-hidden="true" />
+            </button>
+          </div>
+        </header>
       )}
 
       {/* Non-blocking calibration advisory (WHO 2025: optotype size needs a calibrated screen). */}
-      {!clinicalFullscreen && !calibration.isCalibrated && (
+      {!clinicalFullscreen && !calibration.isCalibrated && !awaitingStart && !awaitingEyeSwitch && activeEye !== 'COMPLETED' && (
         <div
           className="acuity-calibration-badge"
           role="status"
@@ -544,7 +693,8 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
           <span>الشاشة غير معايرة</span>
         </div>
       )}
-      {/* Setup / Completed */}
+      
+      {/* Setup / Completed / Testing states */}
       {activeEye === 'COMPLETED' ? (
         <div className="flex-1 grid place-items-center text-center p-8">
           <div>
@@ -559,42 +709,29 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
             <span className="acuity-start-card__icon" aria-hidden="true">
               <Eye size={30} />
             </span>
-            <span className="acuity-eye-step">العين 1 من 2 · OD</span>
-            <h2 className="acuity-start-card__title">ابدأ فحص OD</h2>
-            <p className="acuity-start-card__meta">
-              مسافة {(calibration.testingDistanceMeters ?? 2.0).toFixed(1)} م · غطِّ OS
-            </p>
+            <h2 className="acuity-start-card__title">فحص {activeEye === 'OD' ? 'OD' : 'OS'}</h2>
+            {!alternateExaminerId && (
+              <p className="acuity-start-card__meta">
+                مسافة {(calibration.testingDistanceMeters ?? 2.0).toFixed(1)} م
+              </p>
+            )}
             <button
               type="button"
               onClick={beginStation}
               className="acuity-start-card__btn"
             >
-              ابدأ الآن
+              ابدأ الفحص
             </button>
-
-            <div className="acuity-start-card__examiner-row">
-              <label className="acuity-start-card__examiner-field">
-                <span>الفاحص</span>
-                <input
-                  type="text"
-                  value={smartExaminerId}
-                  onChange={(event) => setSmartExaminerId(event.target.value)}
-                  placeholder="اسم/كود"
-                  disabled={smartExaminerLocked}
-                  autoComplete="off"
-                />
-              </label>
-              {alternateExaminerId && !smartExaminerLocked && (
-                <button
-                  type="button"
-                  onClick={swapToAlternateExaminer}
-                  className="acuity-start-card__swap"
-                  title="تعمية ثنائية: يسلم الفحص الرقمي إلى الفاحص الثاني"
-                >
-                  👥 الفاحص الثاني
-                </button>
-              )}
-            </div>
+            {alternateExaminerId && (
+              <button
+                type="button"
+                onClick={swapToAlternateExaminer}
+                className="acuity-start-card__swap"
+                title="تعمية ثنائية: يسلم الفحص الرقمي إلى الفاحص الثاني"
+              >
+                👥 الفاحص الثاني
+              </button>
+            )}
           </div>
         </div>
       ) : awaitingEyeSwitch ? (
@@ -604,34 +741,31 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
             <span className="acuity-start-card__icon" aria-hidden="true">
               <Eye size={30} />
             </span>
-            <span className="acuity-eye-step">العين 2 من 2 · OS</span>
-            <h2 className="acuity-start-card__title">انتقل إلى OS</h2>
+            <h2 className="acuity-start-card__title">انتقل إلى {activeEye === 'OS' ? 'OS' : 'OD'}</h2>
             <p className="acuity-switch-result">
-              OD: <strong>{smartOd || '—'}</strong>
-            </p>
-            <p className="acuity-start-card__meta">
-              غطِّ OD · مسافة {(calibration.testingDistanceMeters ?? 2.0).toFixed(1)} م
+              {smartOd ? `OD: ${smartOd}` : 'OD غير مسجلة'}
             </p>
             <button
               type="button"
               onClick={beginSecondEye}
               className="acuity-start-card__btn"
             >
-              ابدأ فحص العين اليسرى
+              ابدأ الفحص
             </button>
           </div>
         </div>
       ) : (
+        /* ---------- Active Testing Cockpit ---------- */
         <>
-          {/* Center Stage */}
-          <main className="acuity-main flex-1 grid place-items-center bg-white">
+          {/* White Centered Stage Viewport */}
+          <div className="acuity-stage-viewport flex-1 flex items-center justify-center bg-white overflow-hidden relative">
             <div
               className={`optotype-stage acuity-stage ${feedbackEffect ? 'is-' + feedbackEffect : ''}`}
               onPointerDown={handleStagePointerDown}
               onPointerUp={handleStagePointerUp}
               onPointerCancel={handleStagePointerCancel}
             >
-              <div className="acuity-stage-hud">
+              <div className="acuity-stage-hud clin-test-hud">
                 <span className="acuity-hud-eye"><Eye size={14} aria-hidden="true" /> {activeEye}</span>
                 <span
                   className="acuity-progress-dots"
@@ -649,26 +783,12 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
                   className="acuity-88-icon"
                   onClick={recordUntestable}
                   aria-label="رمز 88 — غير قابل للفحص، إحالة وجوبية"
-                  title="رمز 88 — غير قابل للفحص"
                   onPointerDown={(event) => event.stopPropagation()}
                   onPointerUp={(event) => event.stopPropagation()}
                 >
                   88
                 </button>
               </div>
-
-              {clinicalFullscreen && (
-                <button
-                  type="button"
-                  className="acuity-fullscreen-exit"
-                  onClick={() => setClinicalFullscreen(false)}
-                  aria-label="الخروج من ملء الشاشة السريري"
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onPointerUp={(event) => event.stopPropagation()}
-                >
-                  <Minimize2 size={18} aria-hidden="true" />
-                </button>
-              )}
 
               <div
                 className="optotype-holder"
@@ -687,14 +807,13 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
                 )}
               </div>
             </div>
-          </main>
+          </div>
 
-          {/* Bottom Pad */}
-          {!clinicalFullscreen && (
-          <footer className="acuity-pad p-4 bg-neutral-950">
-            <div className="acuity-response-pad">
+          {/* Ergonomic Bottom Response Deck (always visible in fullscreen) */}
+          <footer className="acuity-pad flex-0 auto p-4 bg-neutral-950">
+            <div className="acuity-response-pad" dir="ltr">
               {mode === 'HOTV' ? (
-                <div className="grid grid-cols-4 gap-3">
+                <div className="grid grid-cols-4 gap-3" dir="ltr">
                   {HOTV_LETTERS.map(l => (
                     <button
                       key={l}
@@ -703,35 +822,59 @@ export const AdaptiveAcuityStation: React.FC<AdaptiveAcuityProps> = ({
                       style={{ color: '#000', fontSize: '2.25rem', lineHeight: 1, fontWeight: 900 }}
                       className="acuity-response-btn h-24 rounded-2xl bg-white font-black active:scale-95"
                       aria-label={`تسجيل الحرف ${l}`}
+                      dir="ltr"
                     >
                       {l}
                     </button>
                   ))}
                 </div>
               ) : (
-                <div className="grid grid-cols-3 gap-3">
+                <div className="grid grid-cols-3 gap-2" dir="ltr">
                   <div />
-                  <button type="button" aria-label="أعلى" onClick={() => handleResponse(270)} className="acuity-response-btn h-24 rounded-2xl bg-white text-slate-900">
-                    <ArrowUp size={40} strokeWidth={2.4} aria-hidden="true" />
+                  <button 
+                    type="button" 
+                    aria-label="أعلى (270°)" 
+                    onClick={() => handleResponse(270)} 
+                    dir="ltr"
+                    className="acuity-response-dpad-btn h-20 rounded-2xl bg-white text-slate-900"
+                  >
+                    <ArrowUp size={32} strokeWidth={2.4} aria-hidden="true" />
                   </button>
                   <div />
-                  <button type="button" aria-label="يسار" onClick={() => handleResponse(180)} className="acuity-response-btn h-24 rounded-2xl bg-white text-slate-900">
-                    <ArrowLeft size={40} strokeWidth={2.4} aria-hidden="true" />
+                  <button 
+                    type="button" 
+                    aria-label="يسار (180°)" 
+                    onClick={() => handleResponse(180)} 
+                    dir="ltr"
+                    className="acuity-response-dpad-btn h-20 rounded-2xl bg-white text-slate-900"
+                  >
+                    <ArrowLeft size={32} strokeWidth={2.4} aria-hidden="true" />
                   </button>
                   <div />
-                  <button type="button" aria-label="يمين" onClick={() => handleResponse(0)} className="acuity-response-btn h-24 rounded-2xl bg-white text-slate-900">
-                    <ArrowRight size={40} strokeWidth={2.4} aria-hidden="true" />
+                  <button 
+                    type="button" 
+                    aria-label="يمين (0°)" 
+                    onClick={() => handleResponse(0)} 
+                    dir="ltr"
+                    className="acuity-response-dpad-btn h-20 rounded-2xl bg-white text-slate-900"
+                  >
+                    <ArrowRight size={32} strokeWidth={2.4} aria-hidden="true" />
                   </button>
                   <div />
-                  <button type="button" aria-label="أسفل" onClick={() => handleResponse(90)} className="acuity-response-btn h-24 rounded-2xl bg-white text-slate-900">
-                    <ArrowDown size={40} strokeWidth={2.4} aria-hidden="true" />
+                  <button 
+                    type="button" 
+                    aria-label="أسفل (90°)" 
+                    onClick={() => handleResponse(90)} 
+                    dir="ltr"
+                    className="acuity-response-dpad-btn h-20 rounded-2xl bg-white text-slate-900"
+                  >
+                    <ArrowDown size={32} strokeWidth={2.4} aria-hidden="true" />
                   </button>
                   <div />
                 </div>
               )}
             </div>
           </footer>
-          )}
         </>
       )}
 

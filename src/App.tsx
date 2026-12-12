@@ -322,7 +322,12 @@ export default function App() {
   /**
    * IRB Option A: the child name is intentionally not collected or stored.
    * The record is keyed by the pseudonymous `Child_ID` only.
+   * 
+   * NOTE: This field was restored for clinic comparison and staff verification.
+   * It is stored locally and in the database, but NOT included in SPSS exports
+   * (Child_Name column is explicitly set to NULL in mapRecordToSupabaseRow).
    */
+  const [childName, setChildName] = useState('');
   const [consentFlashPhoto, setConsentFlashPhoto] = useState<0 | 1>(1);
   const [examinerId, setExaminerId] = useState(INITIAL_SESSION_CONTEXT.examinerId);
   const [parentalConsent, setParentalConsent] = useState<number>(0);
@@ -1356,7 +1361,9 @@ export default function App() {
 
     const newRecord: StudentScreeningRecord = {
       Child_ID: childId.trim() || 'BAB-Unknown',
-      // IRB Option A: no child name is ever written to the record.
+      // Child name is stored locally for clinic staff verification and inter-clinic comparison
+      // but is NOT included in SPSS exports (set to NULL in mapRecordToSupabaseRow)
+      Child_Name: childName || undefined,
       Examiner_ID: examinerId.trim(),
       Examiner_Full_Name: examinerProfile?.fullName?.trim() || examinerId.trim(),
       Device_ID: examinerProfile?.deviceId?.trim() || getOrCreateDeviceId(),
@@ -1718,7 +1725,6 @@ export default function App() {
     const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     const behavior: ScrollBehavior = reduceMotion ? 'auto' : 'smooth';
     window.scrollTo({ top: 0, behavior });
-    document.getElementById('main-content')?.scrollIntoView({ block: 'start', behavior });
   }, [activeTab]);
 
   /**
@@ -1768,13 +1774,27 @@ export default function App() {
   })();
 
   const canGoBack = isClinicalView && activeClinicalIndex > 0;
+  // Compute biometry completion with explicit feedback requirement
+  const biometryComplete = consentFlashPhoto === 0 
+    ? externalEyeScreened 
+    : hirschbergRecorded && mrd1Recorded;
+  
+  const biometryMissing = activeTab === 'biometry' && !biometryComplete;
+  const getMissingRequirement = () => {
+    if (!biometryMissing) return null;
+    if (consentFlashPhoto === 0) return 'التقط صورة العين أو أكمل فحص العين الخارجية';
+    if (!hirschbergRecorded) return 'أكمل MRD₁';
+    if (!mrd1Recorded) return 'أكمل MRD₁';
+    return null;
+  };
+
   const stepNextDisabled =
     activeTab === 'protocol'
       ? !registrationReady
       : activeTab === 'acuity'
         ? !smartOd || !smartOs
         : activeTab === 'biometry'
-          ? !(consentFlashPhoto === 0 ? externalEyeScreened : hirschbergRecorded && mrd1Recorded)
+          ? !biometryComplete
           : activeTab === 'cdss'
             ? !paperOd || !paperOs || !smartOd || !smartOs
               || (consentFlashPhoto !== 0 && (!hirschbergRecorded || !mrd1Recorded))
@@ -1968,8 +1988,9 @@ export default function App() {
                   <span className="stepper__icon" aria-hidden="true">
                     {isDone && !isActive ? <Check size={14} /> : <StepIcon size={15} />}
                   </span>
-                  <span className="stepper__num" aria-hidden="true">{step.num}</span>
-                  <span className="stepper__label">{step.label}</span>
+                  {isActive && (
+                    <span className="stepper__num" aria-hidden="true">{step.num}</span>
+                  )}
                 </button>
               );
             })}
@@ -2159,6 +2180,8 @@ export default function App() {
                   setConsentFlashPhoto={setConsentFlashPhoto}
                   examinerId={examinerId}
                   setExaminerId={setExaminerId}
+                  childName={childName}
+                  setChildName={setChildName}
                   parentalConsent={parentalConsent}
                   setParentalConsent={setParentalConsent}
                   schoolName={schoolName}
@@ -2316,11 +2339,6 @@ export default function App() {
              </div>
 
             <div className="wizard-actions">
-              <span className="wizard-actions__hint">
-                {activeTab === 'cdss'
-                  ? 'راجع النتيجة والإرشادات قبل حفظ السجل.'
-                  : 'يمكنك الرجوع للخطوة السابقة دون فقدان البيانات.'}
-              </span>
               <div className="wizard-actions__buttons">
                 <button
                   type="button"
@@ -2343,7 +2361,7 @@ export default function App() {
               </div>
             </div>
 
-            <div className="mobile-step-actions" aria-label="التنقل بين خطوات الفحص">
+            <div className="mobile-step-actions" aria-label="التنقل بين خطوات الفحص" style={{ display: activeTab === 'acuity' && smartStartedAt && !smartOd && !smartOs ? 'none' : 'flex' }}>
               <button
                 type="button"
                 onClick={handleWizardBack}

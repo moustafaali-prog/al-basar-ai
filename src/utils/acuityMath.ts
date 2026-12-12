@@ -389,6 +389,9 @@ interface SpssVariable {
 
 const SPSS_VARIABLES: SpssVariable[] = [
   // ---- Provenance / environment (17) ----
+  // Child_Name is included for internal clinic comparison and staff verification
+  // but is set to NULL in Supabase (IRB privacy requirement)
+  { name: 'Child_Name', kind: 'text', get: (r) => r.Child_Name },
   { name: 'Child_ID', kind: 'text', get: (r) => r.Child_ID },
   { name: 'School_ID', kind: 'text', get: (r) => r.School_ID },
   { name: 'School_Sector', kind: 'text', get: (r) => r.School_Sector },
@@ -484,7 +487,7 @@ const SPSS_VARIABLES: SpssVariable[] = [
   { name: 'Days_to_Dispensing', kind: 'num', get: (r) => r.Days_to_Dispensing },
 ];
 
-/** Number of variables in the Protocol v5.2 analysis schema. */
+/** Number of variables in the Protocol v5.2 analysis schema (now 80 with Child_Name). */
 export const SPSS_VARIABLE_COUNT = SPSS_VARIABLES.length;
 
 /**

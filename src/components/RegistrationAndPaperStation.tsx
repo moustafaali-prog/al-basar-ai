@@ -38,6 +38,9 @@ interface RegistrationProps {
   setConsentFlashPhoto: (value: 0 | 1) => void;
   examinerId: string;
   setExaminerId: (id: string) => void;
+  /** Child name field - for internal use and clinic comparison */
+  childName?: string;
+  setChildName?: (name: string) => void;
   parentalConsent: number;
   setParentalConsent: (val: number) => void;
   schoolName: string;
@@ -225,6 +228,8 @@ export const RegistrationAndPaperStation: React.FC<RegistrationProps> = ({
   setConsentFlashPhoto,
   examinerId,
   setExaminerId,
+  childName,
+  setChildName,
   parentalConsent,
   setParentalConsent,
   schoolName,
@@ -577,6 +582,24 @@ export const RegistrationAndPaperStation: React.FC<RegistrationProps> = ({
           )}
 
           <div className="space-y-5">
+            {/* Child name field - for clinic staff to verify the patient */}
+            {setChildName && (
+              <div>
+                <label htmlFor="child-name" className="mb-2 block font-semibold">
+                  اسم الطالب
+                </label>
+                <input
+                  id="child-name"
+                  type="text"
+                  value={childName || ''}
+                  onChange={e => setChildName(e.target.value.replace(/\s+/g, ' ').trim())}
+                  className="m3-input"
+                  placeholder="ادخل اسم الطالب"
+                  maxLength={100}
+                  dir="rtl"
+                />
+              </div>
+            )}
             <div>
               <label htmlFor="child-id" className="mb-2 flex items-center gap-2 font-semibold">
                 كود التلميذ

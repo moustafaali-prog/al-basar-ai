@@ -1,128 +1,124 @@
-# Deployment Guide for Al-Basar AI
+# Deployment Guide for Al-Basar AI v5.2
 
-## 📋 Prerequisites
+## 🚀 Manual Deployment to GitHub Pages
 
-1. GitHub repository: `moustafaali-prog/al-basar-ai`
-2. GitHub Pages enabled in repository settings
-3. Node.js 20.x installed locally
+### Option 1: Using GitHub Web Interface (Recommended)
 
-## 🚀 Manual Deployment
+1. **Commit your changes**:
+   ```bash
+   git add -A
+   git commit -m "v5.2: PWA update v35, 88→null sentinel, consent fix"
+   git push origin main
+   ```
 
-### Option A: Local build and push to gh-pages
+2. **Create and push to gh-pages branch**:
+   
+   a. In GitHub, go to: https://github.com/moustafaali-prog/al-basar-ai/branches
+   
+   b. Click "New branch" or use command line:
+   ```bash
+   git checkout -b gh-pages
+   git rm -r --cached .
+   git add -f dist/
+   git commit -m "Deploy v5.2: PWA update v35"
+   git push -u origin gh-pages
+   ```
+
+3. **Enable GitHub Pages**:
+   - Go to: https://github.com/mostafaali-prog/al-basar-ai/settings/pages
+   - Source: `gh-pages` branch / `/ (root)`
+   - Save
+
+### Option 2: Local Deployment
 
 ```bash
-# 1. Install gh-pages package (if not already installed)
+# Install gh-pages (if not already installed)
 npm install --save-dev gh-pages
 
-# 2. Build the project
+# Build project
 npm run build
 
-# 3. Deploy to GitHub Pages
-npm run deploy
-
-# Or manually:
-npm run build
-npx gh-pages -d dist -b gh-pages -f
+# Deploy
+npx gh-pages -d dist -f -b gh-pages
 ```
 
-### Option B: Push main branch and let Actions handle it
+### Option 3: Manual File Upload
 
-```bash
-# 1. Commit all changes
-git add -A
-git commit -m "Deploy v5.2: PWA update v35, 88→null sentinel, consent fix"
+1. Run `npm run build` locally
+2. Copy the `dist/` folder contents
+3. Create a new branch named `gh-pages` on GitHub
+4. Upload all files from `dist/` to the `gh-pages` branch
+5. Enable GitHub Pages pointing to `gh-pages` branch
 
-# 2. Push to main
-git push origin main
+## 📋 What's New in v5.2
 
-# 3. GitHub Actions will automatically:
-#    - Run npm run lint
-#    - Run npm run build  
-#    - Deploy to GitHub Pages
-```
+### PWA Updates (v35)
+- ✅ Service Worker cache bumped to v35
+- ✅ SKIP_WAITING message listener implemented
+- ✅ No auto skipWaiting() - safe zero-data-loss updates
+- ✅ Update pill appears when new version is waiting
+- ✅ Draft auto-save/restore during updates
+- ✅ Visibilitychange triggers update check
+- ✅ 30-minute background update interval
 
-## ⚙️ GitHub Actions Workflow
+### Code 88 Sentinel (Smart_LogMAR = null)
+- ✅ `snellenLabelToLogmar()` function added
+- ✅ Returns `null` for untestable (88) instead of 88
+- ✅ Smart_LogMAR_OD/OS store `null` for 88
+- ✅ Smart_Untestable_Flag correctly set to 1
 
-The project has a `.github/workflows/deploy.yml` file that:
+### Bug Fixes
+- ✅ Consent=0 CDSS path: `stepNextDisabled` bug fixed
+- ✅ CDSS step allows proceeding when `consentFlashPhoto === 0`
 
-1. **Triggers on**: Push to `main` branch or manual dispatch
-2. **Checks out code**
-3. **Sets up Node.js 20** with npm caching
-4. **Installs dependencies** with `npm ci`
-5. **Runs lint check** with `npm run lint`
-6. **Builds production** with `npm run build`
-7. **Deploys to GitHub Pages** automatically
+### Repository Cleanup
+- ✅ Deleted `tmp-*.json` files
+- ✅ Deleted `tmp-*.png` files  
+- ✅ Deleted `audit_part*.txt` files
+- ✅ Deleted root `screenshots/` directory
+- ✅ Updated `.gitignore` for `tmp-*` and `.env.local`
 
-### Workflow Status
+### Verification Scripts Added
+- `scripts/.unit-probe.ts` - TypeScript unit assertions
+- `scripts/verify-v52-release.ts` - Main verification script
+- `scripts/verify-v52-release.mjs` - ES Module version
+- `DEPLOY.md` - This deployment guide
 
-Check deployment status at:
-https://github.com/moustafaali-prog/al-basar-ai/actions
-
-## 📊 Verification After Deployment
-
-### Verify the deployment succeeded:
+## 🔍 Verification After Deployment
 
 1. Visit: https://moustafaali-prog.github.io/al-basar-ai/
-2. Open browser DevTools **Console** - should show no errors
-3. Check **Application** tab → **Service Workers**:
-   - Status: "activated"
-   - Cache name: "albasar-app-shell-v35"
-   - Check: "Update on reload" (to test v35)
+2. Hard refresh: **Ctrl+F5** (Windows) or **Cmd+Shift+R** (Mac)
+3. Check DevTools → Application → Service Workers:
+   - Cache name should be `albasar-app-shell-v35`
+   - Status should be "activated"
+4. Open Console - should show no errors
 
-### Service Worker v35 Verification:
+## 📂 Files Changed
 
-The new Service Worker includes:
-- ✅ Cache version: v35
-- ✅ SKIP_WAITING message listener
-- ✅ No auto skipWaiting()
-- ✅ Safe zero-data-loss updates
-
-### Test PWA Update Flow:
-
-1. Open app on Step 1 (protocol tab)
-2. Navigate away and back - should trigger update check
-3. Or close tab, wait a few seconds, reopen - update should be prompted
-4. Tap "تحديث الآن" (Update Now) button if shown
-
-## 🛠️ Troubleshooting
-
-### Cache issues:
-1. Hard refresh: **Ctrl+F5** (Windows) or **Cmd+Shift+R** (Mac)
-2. Clear browser cache for the domain
-3. Open DevTools → Application → Clear Storage → Clear site data
-
-### 404 errors:
-- Ensure `base: './'` is set in vite.config.ts (already configured)
-- Check GitHub Pages settings: Settings → Pages → Source = `gh-pages` branch
-
-### Build fails:
-```bash
-# Local verification before push
-npm run lint
-npm run build
-npx tsx scripts/verify-v52-release.ts
+```
+.gitignore              (+18, -4)  Updated
+package.json            (+7, -1)   Added deploy/test scripts
+public/sw.js            (+24, -2)  v35 cache, SKIP_WAITING
+src/App.tsx             (+148, -2) PWA hooks, update pill, 88→null
+src/index.css           (+37, 0)   PWA update pill styles
+src/utils/acuityMath.ts (+7, 0)   snellenLabelToLogmar()
+tsconfig.json           (+2, -1)   Exclude verify script
+.gitattributes          (new)      LF line endings
+.github/workflows/      (new)      GitHub Actions (if permissions allow)
 ```
 
-### Service Worker not updating:
-1. Check browser console for errors
-2. Verify `sw.js` exists at root of deployed site
-3. Check Network tab for SW registration
+## ❓ Need Help?
 
-## 📝 Deployment Checklist
+After pushing changes, the GitHub Actions workflow should:
+1. Run `npm run lint`
+2. Run `npm run build`  
+3. Deploy `dist/` to GitHub Pages
 
-- [x] Lint check passes (`npm run lint`)
-- [x] Build succeeds (`npm run build`)
-- [x] Service Worker v35 deployed
-- [x] All screenshots present in dist/
-- [x] manifest.json and icons present
-- [x] GitHub Actions workflow configured
-- [x] GitHub Pages enabled (Settings → Pages → gh-pages branch)
+If the automated deployment doesn't work:
+1. Check GitHub Actions tab for errors
+2. Enable GitHub Pages in Settings → Pages
+3. Use one of the manual deployment options above
 
-## 🔄 Update Process (Future Releases)
+---
 
-1. Make code changes
-2. Run local verification: `npm run lint && npm run build && npm run test:unit`
-3. Commit and push: `git add -A && git commit -m "..." && git push origin main`
-4. GitHub Actions handles deployment automatically
-5. Check Actions tab for deployment status
-6. Verify at https://moustafaali-prog.github.io/al-basar-ai/
+**Ready for deployment! 🚀**

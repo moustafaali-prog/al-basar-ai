@@ -9,7 +9,7 @@
  * only when the user explicitly accepts the update via the update pill.
  */
 const CACHE_PREFIX = 'albasar-app-shell-';
-const CACHE_NAME = `${CACHE_PREFIX}v35`;
+const CACHE_NAME = `${CACHE_PREFIX}v36`;
 
 const OPTIONAL_APP_SHELL_FILES = [
   './manifest.webmanifest',
