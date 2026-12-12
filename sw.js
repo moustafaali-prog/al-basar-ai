@@ -1,11 +1,15 @@
 /*
- * Al-Basar AI — offline-first application shell.
+ * Al-Basar AI – offline-first application shell.
  * The service worker precaches the built HTML, its hashed JS/CSS bundles,
  * the web manifest and the install icons. Runtime fetches are then served
  * cache-first, so school screening continues with no network at all.
+ *
+ * IMPORTANT: Same-origin static assets only – NEVER cache cross-origin
+ * or Supabase API requests. These are served cache-first from the precache
+ * only when the user explicitly accepts the update via the update pill.
  */
 const CACHE_PREFIX = 'albasar-app-shell-';
-const CACHE_NAME = `${CACHE_PREFIX}v34`;
+const CACHE_NAME = `${CACHE_PREFIX}v36`;
 
 const OPTIONAL_APP_SHELL_FILES = [
   './manifest.webmanifest',
@@ -15,6 +19,13 @@ const OPTIONAL_APP_SHELL_FILES = [
   './icon-512.png',
 ];
 
+// Listen for messages from the page (SKIP_WAITING activation)
+self.addEventListener('message', (event) => {
+  if (event.data?.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});
+
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME);
@@ -23,7 +34,7 @@ self.addEventListener('install', (event) => {
     await cache.put('./', response.clone());
 
     const html = await response.text();
-    const assets = Array.from(html.matchAll(/(?:src|href)="([^"#]+\.(?:js|css)(?:\?[^\"]*)?)"/g))
+    const assets = Array.from(html.matchAll(/(?:src|href)="([^"#]+\.(?:js|css)(?:\?[^"]*)?)"/g))
       .map((match) => new URL(match[1], self.location.href).href)
       .filter((url) => new URL(url).origin === self.location.origin);
 
@@ -60,7 +71,7 @@ self.addEventListener('install', (event) => {
       }
     }));
 
-    await self.skipWaiting();
+    // Do NOT auto-skipWaiting – wait for explicit SKIP_WAITING message from page
   })());
 });
 
@@ -78,7 +89,8 @@ self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET') return;
 
-  // Keep all application traffic same-origin; Google Fonts remain optional.
+  // Keep all application traffic same-origin only; Supabase API and external
+  // requests are never cached.
   if (new URL(request.url).origin !== self.location.origin) return;
 
   if (request.mode === 'navigate') {
