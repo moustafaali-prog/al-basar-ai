@@ -730,8 +730,9 @@
           <div>
             <strong>الكود والمسار.</strong> «كود تلقائي» ينشئ الصيغة الحالية
             <span class="mono">BAB-<بادئة جهاز من 3 أحرف>-<رقم></span>.
-            الرقم الفردي يبدأ بالورقي، والزوجي يبدأ بالرقمي. إطار الدراسة 101–460، ويستمر العد
-            مع تنبيه عند تجاوز الإطار.
+            إطار الدراسة <span class="mono">BAB-001</span> إلى <span class="mono">BAB-540</span>
+            (N = 540) عبر 12 مدرسة + مدرسة تجربة منفصلة. التسلسل يُخصص آلياً بكتل عشوائية مضطربة
+            (أحجام 4 و6) لكل مدرسة وفئة عمرية (6–8 / 9–12) ببذرة قابلة للتكرار، مع تنبيه عند تجاوز الإطار.
           </div>
         </div>
       </div>
@@ -766,7 +767,7 @@
 
     <div class="grid grid--2" style="align-items:start">
       <div class="card card-pad">
-        <div class="eyebrow-row"><span class="tag tag--danger">إحالة عاجلة · خلال 48 ساعة</span></div>
+        <div class="eyebrow-row"><span class="tag tag--danger">إحالة عاجلة · أولوية مراجعة بأقرب وقت</span></div>
         <h3 style="margin:0 0 10px;font-size:18px">يوجد واحد من هذه الأسباب</h3>
         <ul style="font-size:13px;color:var(--ink-2)">
           <li>رمز 88 في أي عين أو أي محطة.</li>
@@ -803,8 +804,8 @@
       <h2>أربع خطوات، كل خطوة مكتملة قبل التالية</h2>
       <p class="section__lead">
         يظهر الشريط العلوي: <b>التلميذ ← النظر ← صورة العين ← النتيجة</b>. حدد الفحص الورقي داخل
-        الخطوة الأولى، ويظهر فحص النظر الرقمي في الخطوة الثانية. يبدأ الرقم الفردي بالفحص الورقي،
-        ويبدأ الرقم الزوجي بالفحص الرقمي.
+        الخطوة الأولى، ويظهر فحص النظر الرقمي في الخطوة الثانية. يُعيّن التطبيق المحطة الأولى آلياً
+        عبر الكتل العشوائية المضطربة (ورقي ← رقمي أو رقمي ← ورقي) حسب المدرسة والفئة العمرية.
       </p>
     </div>
 
@@ -1073,7 +1074,7 @@
       <details class="scenario" id="scenario-6">
         <summary>
           <span class="scenario__num">06</span>
-          <span><span class="scenario__title">انحراف ظاهر في صورة العين</span><span class="scenario__hint">علامة خارجية · إحالة 48 ساعة</span></span>
+          <span><span class="scenario__title">انحراف ظاهر في صورة العين</span><span class="scenario__hint">علامة خارجية · أولوية مراجعة عاجلة</span></span>
         </summary>
         <div class="scenario__body">
           <div class="scenario__row"><div class="scenario__label">القاعدة</div><p>«انحراف أو حول ظاهر بالعين المجردة» علامة خارجية عاجلة. عدم تماثل Hirschberg البالغ 1.0 مم فأكثر سبب عاجل مستقل.</p></div>
@@ -1122,7 +1123,7 @@
       <table>
         <thead><tr><th>المستوى</th><th>الشرط البرمجي</th><th>التوجيه</th></tr></thead>
         <tbody>
-          <tr class="row-priority"><td><strong>إحالة عاجلة</strong><br /><span class="tag tag--danger">MODEL_PRIORITY</span></td><td>88 في أي محطة · أسوأ حدة LogMAR ≥ 0.80 · Hirschberg ≥ 1.0 mm · MRD₁ < 2.5 mm · علامة خارجية عاجلة · ألم أو حكة شديدة</td><td>طبيب عيون خلال 48 ساعة.</td></tr>
+          <tr class="row-priority"><td><strong>إحالة عاجلة</strong><br /><span class="tag tag--danger">MODEL_PRIORITY</span></td><td>88 في أي محطة · أسوأ حدة LogMAR ≥ 0.80 · Hirschberg ≥ 1.0 mm · MRD₁ < 2.5 mm · علامة خارجية عاجلة · ألم أو حكة شديدة</td><td>أولوية مراجعة عاجلة بأقرب وقت ممكن وفق مسار دائرة صحة بابل.</td></tr>
           <tr class="row-review"><td><strong>مراجعة</strong><br /><span class="tag tag--gold">MODEL_REVIEW</span></td><td>أسوأ حدة LogMAR ≥ 0.30 · فرق العينين ≥ 0.20 · احمرار ملتحمة · سكري معروف · إجهاد بصري ≥ 3/5</td><td>المركز الصحي خلال أسبوعين، ما لم يوجد سبب عاجل.</td></tr>
           <tr class="row-pass"><td><strong>لا توجد إشارة</strong><br /><span class="tag tag--teal">MODEL_NO_FLAG</span></td><td>لا يتحقق أي شرط سابق</td><td>ليس تشخيصاً؛ راجع الأعراض والمتابعة.</td></tr>
         </tbody>

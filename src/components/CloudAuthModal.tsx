@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 
-import type { CloudAuthUser } from '../utils/supabaseAuth';
+import type { CloudAuthUser, CloudRole } from '../utils/supabaseAuth';
 import {
   findLocalAccount,
   getOrCreateDeviceId,
@@ -187,7 +187,7 @@ export const CloudAuthModal: React.FC<CloudAuthModalProps> = ({
     name: string,
     email: string,
     userId = '',
-    role: 'admin' | 'examiner' = 'examiner',
+    role: CloudRole = 'examiner',
   ): CloudAuthUser => {
     const deviceId = getOrCreateDeviceId();
     saveExaminerProfile({ fullName: name, email, deviceId, userId, rememberMe, role });

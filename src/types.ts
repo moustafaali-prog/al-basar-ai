@@ -66,6 +66,51 @@ export interface StudentScreeningRecord {
   Smart_Examiner_ID?: string;
   Smart_Started_At?: string;
   Smart_Completed_At?: string;
+
+  /* ------------------------------------------------------------------ *
+   * Protocol v6.4 — official column mirrors (Table 8). The legacy fields
+   * above remain the storage contract; these mirrors carry the official
+   * names used by the 79-variable SPSS export.
+   * ------------------------------------------------------------------ */
+  /** Official #03: Station B (paper 6 m) examiner id. */
+  Examiner_ID_Paper?: string;
+  /** Official #04: Station C (smart 2 m) examiner id. */
+  Examiner_ID_AI?: string;
+  /** Official #11: examination timestamp (mirrors Examination_Date). */
+  Exam_Date_Time?: string;
+  /** Official #20: vision-screening consent (mirrors Parental_Consent). */
+  Consent_Vision?: number;
+  /** Official #24: recorded biological sex (mirrors Gender). */
+  Biological_Sex?: string;
+  /** Official #25: baseline spectacle use (mirrors Wears_Glasses). */
+  Baseline_Spectacle_Use?: number;
+  /** Official #30: known diabetes (WHO pre-screen; 1/0, null = unknown). */
+  Pre_Has_Diabetes?: number | null;
+  /** Official #31: acute eye pain or severe itching (1/0, null = unknown). */
+  Pre_Eye_Pain_Itching?: number | null;
+  /** Official #32: parent or teacher vision concern (1/0, null = unknown). */
+  Pre_Parent_Teacher_Concern?: number | null;
+  /** Official #33–35: paper station LogMAR mirrors (Snellen6m_*). */
+  Snellen6m_LogMAR_OD?: number | null;
+  Snellen6m_LogMAR_OS?: number | null;
+  Snellen6m_LogMAR_Worse?: number | null;
+  /** Official #36: paper station recorded WHO code 88 for either eye. */
+  Snellen6m_Untestable_Flag?: number;
+  /** Official #37: paper referral at the strict 6/12 tier. */
+  Snellen6m_Refer_6_12?: number;
+  /** Official #39: paper station stopwatch seconds. */
+  Snellen6m_Time_Sec?: number;
+  /** Official #49: net inter-ocular reflex asymmetry in mm (v6.4 name). */
+  Hirschberg_Nasal_Asym_mm?: number | null;
+  /** Official #50: Hirschberg_Nasal_Asym_mm * 15 prism diopters (v6.4 name). */
+  Hirschberg_Prism_Delta?: number | null;
+  /** Official #57–60: WHO 2025 Sec 3.4 external-eye binary flags. */
+  Ext_Eyelid_Crust_Pus?: number | null;
+  Ext_Watery_Discharge?: number | null;
+  Ext_Conjunctival_Redness?: number | null;
+  Ext_Corneal_Haziness?: number | null;
+  /** Official #61: local asthenopia checklist score (0–5, exploratory). */
+  Local_Asthenopia_Score?: number | null;
   Parental_Consent: number; // 1 = Yes, 0 = No
   /**
    * IRB Option A: explicit consent for the local flash/eye photo. `1` only when
@@ -95,9 +140,9 @@ export interface StudentScreeningRecord {
   /** Worse-seeing eye = Math.max(OD, OS) for valid numeric LogMAR; primary unit of analysis (Murdoch et al.). */
   Paper_LogMAR_Worse?: number | null;
   Paper_Time_Sec: number;
-  /** Binary referral at the WHO (2025) 6/12 cutoff: LogMAR >= 0.30. Code 88 (untestable) always = 1. */
-  Paper_Referral: number; // 0 = below the configured threshold, 1 = at/above it
-  /** Snellen 6m acuity referral at the 6/9.5 (LogMAR >= 0.20) tier, or untestable. */
+  /** Binary referral at the WHO (2025) 6/12 cutoff: STRICTLY LogMAR > 0.30. Code 88 (untestable) always = 1. */
+  Paper_Referral: number; // 0 = pass (at or better than 6/12), 1 = fail (worse than 6/12) or untestable
+  /** Snellen 6m acuity referral at the 6/9 (LogMAR > 0.18) tier, or untestable. */
   Snellen6m_Refer_6_9_5?: number;
   /** Paper station recorded the WHO untestable code (88) for either eye. */
   Paper_Untestable_Flag?: number;
@@ -145,11 +190,11 @@ export interface StudentScreeningRecord {
   Final_Triage_Referral: number; // 0 = no coded model referral flag, 1 = model referral flag
   /**
    * Composite model referral at the 6/12 tier, computed from the **smart**
-   * acuity + ocular biometry + external-eye red flags + WHO pre-screen only.
+   * acuity + ocular biometry + external-eye flags + WHO pre-screen only.
    * The paper station never enters this flag.
    */
   AlBasar_Composite_Refer_6_12?: number;
-  /** Operational referral actually issued = Paper_Referral OR AlBasar_Composite_Refer_6_12. */
+  /** Operational referral actually issued = Snellen6m_Refer_6_12 OR AlBasar_Composite_Refer_6_12. */
   Actual_Referral_Issued?: number;
   /** Model category only. Legacy time-based values remain readable for existing records. */
   Referral_Urgency: 'MODEL_NO_FLAG' | 'MODEL_REVIEW' | 'MODEL_PRIORITY' | 'ROUTINE' | 'PHCC_2WEEKS' | 'URGENT_48H';
@@ -233,7 +278,7 @@ export interface StudentScreeningRecord {
   CV_Ptosis_Flag?: number;
   /** Number of failed/repeated capture attempts before a usable photo. */
   CV_Failure_Retry_Count?: number;
-  /** Simulated blur tier used in the counselling card (1 = mild, 3 = severe). */
+  /** Counselling-card blur tier (Protocol v6.4): 0=none, 1=mild, 2=moderate, 3=severe/urgent. */
   Blur_Card_Tier?: number;
 
   /* ------------------------------------------------------------------ *
@@ -248,28 +293,53 @@ export interface StudentScreeningRecord {
   Ref_Target_External_Eye?: number;
 
   /* ------------------------------------------------------------------ *
-   * Protocol v5.2 — granular Visit-2 follow-up
+   * Protocol v6.4 — granular Visit-2 follow-up
    * ------------------------------------------------------------------ */
-  /** 0 = did not attend, 1 = attended, 8 = N/A, 9 = not verified. */
+  /** 0=Not Referred, 1=Attended, 2=Refused, 3=Unable to Contact, 4=Pending, 5=True Loss. */
   FollowUp_Attendance_Status?: number;
   /** 0 = none, 1 = public PHCC, 2 = private ophthalmologist, 3 = school nurse. */
   FollowUp_Provider_Type?: number;
   /** 1 when the diagnostic work-up was completed. */
   FollowUp_Diagnostic_Done?: number;
-  /** 1 when the child was lost to follow-up (transfer/dropout). */
+  /** 0=Enrolled, 1=Transferred, 2=Dropped out (legacy 0/1 records stay readable). */
   FollowUp_Transfer_Dropout_Flag?: number;
-  /** Number of documented phone contact attempts. */
+  /** Number of documented phone contact attempts (0–3). */
   FollowUp_Phone_Attempts?: number;
   /** 1 when the Tier-2 cycloplegic refraction was performed. */
   Tier2_Cycloplegic_Done?: number;
   /** 1 when spectacles were prescribed at the follow-up visit. */
   Spectacles_Prescribed?: number;
-  /** Source that dispensed the spectacles: 0 = none, 1 = PHCC, 2 = private, 3 = school. */
+  /** 0=No, 1=Gov Workshop, 2=Workshop In-Production, 3=Private. */
   Spectacles_Dispensed_Source?: number;
   /** Days between the screening and the dispensing of the spectacles. */
   Days_to_Dispensing?: number | null;
-  /** Short academic status note (e.g. school attendance). */
-  Academic_Status_Note?: string;
+  /** 0=Regular, 1=Repeating, 2=Dropout. Legacy Arabic free-text stays readable. */
+  Academic_Status_Note?: number | string;
+}
+
+/**
+ * 10% blinded duplicate QA exam row (Protocol v6.4) — exported through
+ * `albasar_specialist_qa.csv` (9 columns, UTF-8 BOM, no Child_Name).
+ */
+export interface SpecialistQADuplicateRecord {
+  School_ID: string;
+  Child_ID: string;
+  Primary_Specialist_ID: string;
+  QA_Specialist_ID: string;
+  QA_Exam_Date: string;
+  QA_Ref_Target_Acuity_Refractive: number;
+  QA_Ref_Target_Strabismus: number;
+  QA_Ref_Target_Ptosis: number;
+  QA_Ref_Target_External_Eye: number;
+}
+
+export interface SupervisorSaveResult {
+  /** True when the complete edit is safely stored in the local dataset. */
+  saved: boolean;
+  /** True only after the complete edit was accepted by Supabase. */
+  cloudSynced: boolean;
+  /** Human-readable release/migration status for the supervisor UI. */
+  message: string;
 }
 
 export interface CalibrationData {

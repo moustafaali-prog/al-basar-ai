@@ -2,25 +2,31 @@ import React, { useState } from 'react';
 import { Ruler, CreditCard, AlertTriangle, CheckCircle2, RotateCcw, Lock, Minus, Plus } from 'lucide-react';
 import { CalibrationData } from '../types';
 import { SNELLEN_LADDER } from '../utils/acuityMath';
+import { verifySupervisorPin } from '../utils/supervisorPin';
 
 interface CalibrationModuleProps {
   calibration: CalibrationData;
   onUpdateCalibration: (data: CalibrationData) => void;
+  /** Server-trusted `admin` sessions may open the calibration lock directly. */
+  isAdmin?: boolean;
 }
 
 export const CalibrationModule: React.FC<CalibrationModuleProps> = ({
   calibration,
   onUpdateCalibration,
+  isAdmin = false,
 }) => {
   /**
    * Supervisor PIN lock (local session unlock only). Once a physical calibration
    * has been saved, the module is locked so an examiner cannot accidentally
-   * drift the optotype scale mid-session.
+   * drift the optotype scale mid-session. The PIN is verified against the
+   * salted SHA-256 hash in `VITE_SUPERVISOR_PIN_HASH`; authenticated `admin`
+   * sessions may bypass it when needed.
    */
-  const SUPERVISOR_PIN = '2026';
   const [unlocked, setUnlocked] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
+  const [pinChecking, setPinChecking] = useState(false);
   const isCard = calibration.referenceType === 'CARD_85_6';
   const refMM = isCard ? 85.60 : 50.00;
   const testingDistance = calibration.testingDistanceMeters ?? 2.0;
@@ -76,43 +82,51 @@ export const CalibrationModule: React.FC<CalibrationModuleProps> = ({
     });
   };
 
-  if (calibration.isCalibrated && !unlocked) {
+  if (calibration.isCalibrated && !unlocked && !isAdmin) {
     return (
       <section className="admin-card">
         <div className="card-head">
           <div>
             <h2 className="card-head__title">
               <Lock size={19} aria-hidden="true" />
-              ضبط الشاشة مقفول
+              الضبط مقفول
             </h2>
-            <p className="card-head__sub">
-              تم حفظ ضبط مادي لهذا الجهاز. أدخل رمز PIN الخاص بالمشرف لفتح الضبط لهذه الجلسة.
-            </p>
           </div>
           <span className="pill pill--pass">
             <CheckCircle2 size={14} aria-hidden="true" />
-            تم حفظ الضبط محلياً
+            محفوظ
           </span>
         </div>
         <form
           className="flex flex-wrap items-end gap-2"
-          onSubmit={(event) => {
+          onSubmit={async (event) => {
             event.preventDefault();
-            if (pinInput.trim() === SUPERVISOR_PIN) {
-              setUnlocked(true);
-              setPinError('');
-            } else {
-              setPinError('رمز PIN غير صحيح.');
+            if (pinChecking) return;
+            setPinChecking(true);
+            try {
+              const verdict = await verifySupervisorPin(pinInput.trim());
+              if (verdict === 'ok') {
+                setUnlocked(true);
+                setPinError('');
+              } else if (verdict === 'unconfigured') {
+                setPinError('لم يُضبط رمز المشرف على هذا الجهاز. أضف VITE_SUPERVISOR_PIN_HASH إلى ملف البيئة ثم أعد البناء.');
+              } else if (verdict === 'error') {
+                setPinError('تعذر التحقق من رمز المشرف على هذا المتصفح.');
+              } else {
+                setPinError('رمز PIN غير صحيح.');
+              }
+            } finally {
+              setPinChecking(false);
+              setPinInput('');
             }
-            setPinInput('');
           }}
         >
           <div>
-            <label htmlFor="calibration-pin" className="block mb-2 font-semibold">رمز PIN للمشرف</label>
+            <label htmlFor="calibration-pin" className="block mb-2 font-semibold">PIN المشرف</label>
             <input
               id="calibration-pin"
               type="password"
-              inputMode="numeric"
+              inputMode="text"
               autoComplete="off"
               value={pinInput}
               onChange={(event) => setPinInput(event.target.value)}
@@ -120,9 +134,9 @@ export const CalibrationModule: React.FC<CalibrationModuleProps> = ({
               placeholder="••••"
             />
           </div>
-          <button type="submit" className="m3-btn m3-btn--primary">
+          <button type="submit" className="m3-btn m3-btn--primary" disabled={pinChecking}>
             <Lock size={16} aria-hidden="true" />
-            فتح الضبط لهذه الجلسة
+            {pinChecking ? 'جارٍ التحقق…' : 'فتح الجلسة'}
           </button>
         </form>
         {pinError && (
@@ -141,24 +155,16 @@ export const CalibrationModule: React.FC<CalibrationModuleProps> = ({
         <div>
           <h2 className="card-head__title">
             <Ruler size={19} aria-hidden="true" />
-            ضبط حجم الرموز على الشاشة
+            ضبط الشاشة
           </h2>
-          <p className="card-head__sub">
-            اضبط عرض المرجع على الشاشة باستخدام مسطرة فعلية، ثم استخدم الجهاز والمسافة المحددين في بروتوكول الدراسة.
-          </p>
         </div>
         <div className="flex items-center gap-2">
           <div className="segmented" role="group" aria-label="مسافة الفحص">
             <button type="button" className={`segmented__btn ${testingDistance===2 ? 'is-active' : ''}`} onClick={()=>handleDistanceChange(2)}>2.0 m</button>
-            <button type="button" className={`segmented__btn ${testingDistance===3 ? 'is-active' : ''}`} onClick={()=>handleDistanceChange(3)}>3.0 m WHO 2025</button>
+            <button type="button" className={`segmented__btn ${testingDistance===3 ? 'is-active' : ''}`} onClick={()=>handleDistanceChange(3)}>3.0 m</button>
           </div>
-          <span className="pill pill--primary">مسافة الفحص: {testingDistance.toFixed(1)} m</span>
+          <span className="pill pill--primary">{testingDistance.toFixed(1)} m</span>
         </div>
-      </div>
-
-      <div className="notice notice--warn items-start mb-4">
-        <AlertTriangle size={18} aria-hidden="true" />
-        <span className="font-extrabold">طابق المرجع المادي مع الشاشة قبل جمع البيانات.</span>
       </div>
 
       <div className="flex justify-center mb-4">
@@ -170,7 +176,7 @@ export const CalibrationModule: React.FC<CalibrationModuleProps> = ({
             aria-pressed={isCard}
           >
             <CreditCard size={15} aria-hidden="true" />
-            البطاقة القياسية · <span dir="ltr">85.6 mm</span>
+            بطاقة <span dir="ltr">85.6</span>
           </button>
           <button
             type="button"
@@ -179,7 +185,7 @@ export const CalibrationModule: React.FC<CalibrationModuleProps> = ({
             aria-pressed={!isCard}
           >
             <Ruler size={15} aria-hidden="true" />
-            مسطرة مليمترية · <span dir="ltr">50 mm</span>
+            مسطرة <span dir="ltr">50</span>
           </button>
         </div>
       </div>
@@ -231,8 +237,8 @@ export const CalibrationModule: React.FC<CalibrationModuleProps> = ({
 
       <div className="max-w-xl mx-auto mb-4">
         <div className="flex justify-between items-center gap-2 text-[12px] font-bold text-[var(--m3-text-soft)] mb-2">
-          <span>العرض بالبكسل: <strong className="text-[var(--m3-primary)] font-mono" dir="ltr">{calibration.sliderPixelWidth} px</strong></span>
-          <span>معامل التحويل: <strong className="text-[var(--m3-pass)] font-mono" dir="ltr">{calibration.pxPerMM} px/mm</strong></span>
+          <span>العرض <strong className="text-[var(--m3-primary)] font-mono" dir="ltr">{calibration.sliderPixelWidth} px</strong></span>
+          <span><strong className="text-[var(--m3-pass)] font-mono" dir="ltr">{calibration.pxPerMM} px/mm</strong></span>
         </div>
         <input
           type="range"
@@ -244,44 +250,44 @@ export const CalibrationModule: React.FC<CalibrationModuleProps> = ({
           aria-label="عرض المرجع بالبكسل"
         />
         <div className="flex justify-between text-[10px] text-[var(--m3-muted)] mt-1">
-          <span>120 px · شاشات منخفضة الكثافة</span>
-          <span>750 px · شاشات فائقة الدقة</span>
+          <span dir="ltr">120 px</span>
+          <span dir="ltr">750 px</span>
         </div>
       </div>
 
       <div className="admin-stats mb-4">
         <div className="admin-stat">
           <strong className="text-[var(--m3-primary-strong)]" dir="ltr">{calibration.pxPerMM}</strong>
-          <span>معامل البكسل لكل ملم</span>
+          <span>px/mm</span>
         </div>
         <div className="admin-stat">
           <strong className="text-[var(--m3-primary-strong)]" dir="ltr">{calibration.estimatedDPI} DPI</strong>
-          <span>مكافئ DPI الحسابي</span>
+          <span>تقديري</span>
         </div>
         <div className="admin-stat">
           <strong className="text-[var(--m3-pass)]" dir="ltr">{Math.round(testingDistance * 1000)} mm</strong>
-          <span>مسافة الفحص السريري</span>
+          <span>المسافة</span>
         </div>
         <div className="admin-stat">
-          <strong className="text-[var(--m3-warn)]" dir="ltr">5.0&apos; Arcmin</strong>
-          <span>الزاوية البصرية لـ 6/6</span>
+          <strong className="text-[var(--m3-warn)]" dir="ltr">5.0&apos;</strong>
+          <span>6/6</span>
         </div>
       </div>
 
       <div className="admin-table-wrap mb-4">
         <div className="admin-table-head">
-          <span className="section-title text-[13px]">أحجام الرموز النظرية عند مسافة العرض المحددة</span>
+          <span className="section-title text-[13px]">أحجام الرموز</span>
           <span className="field-hint" dir="ltr">h = {(2.9089 * (testingDistance / 2.0)).toFixed(4)} × 10^LogMAR</span>
         </div>
         <div className="admin-table-scroll">
           <table className="admin-table">
             <thead>
               <tr>
-                <th>مستوى سنيلين</th>
-                <th>قيمة LogMAR</th>
-                <th>الارتفاع الفيزيائي الحقيقي</th>
-                <th>العرض على شاشتك الحالية</th>
-                <th>ملاحظة القياس</th>
+                <th>سنيلين</th>
+                <th>LogMAR</th>
+                <th>المقاس</th>
+                <th>الشاشة</th>
+                <th>ملاحظة</th>
               </tr>
             </thead>
             <tbody>
@@ -295,7 +301,7 @@ export const CalibrationModule: React.FC<CalibrationModuleProps> = ({
                     <td className="cell-strong">{physicalMM.toFixed(2)} mm</td>
                     <td className="cell-pass">{renderedPx} px</td>
                     <td className="cell-muted">
-                      {step.snellen === '6/6' ? 'قيمة مرجعية في سلم العرض' : step.snellen === '6/12' ? 'حد الإحالة وفق WHO 2025 (LogMAR 0.30)' : 'قيمة سلم؛ لا تمثل تشخيصاً منفردة'}
+                      {step.snellen === '6/6' ? 'مرجع' : step.snellen === '6/12' ? 'إحالة' : 'سلم'}
                     </td>
                   </tr>
                 );
@@ -308,7 +314,7 @@ export const CalibrationModule: React.FC<CalibrationModuleProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className={`pill ${calibration.isCalibrated ? 'pill--pass' : 'pill--warn'}`}>
           {calibration.isCalibrated ? <CheckCircle2 size={14} aria-hidden="true" /> : <AlertTriangle size={14} aria-hidden="true" />}
-          {calibration.isCalibrated ? 'تم حفظ الضبط محلياً' : 'ضبط تقديري غير متحقق'}
+          {calibration.isCalibrated ? 'محفوظ محلياً' : 'تقديري'}
         </span>
         <span className="pill pill--neutral" dir="ltr">
           {calibration.lastCalibratedDate

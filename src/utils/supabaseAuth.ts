@@ -18,7 +18,7 @@ import { isSupabaseConfigured } from './supabaseConfig';
  * Reading `user_metadata.role` would let any signed-up examiner promote
  * themselves to admin with a single REST call, so it is never consulted.
  */
-export type CloudRole = 'admin' | 'examiner';
+export type CloudRole = 'admin' | 'examiner' | 'phcc_verifier';
 
 export interface CloudAuthUser {
   id: string;
@@ -36,6 +36,25 @@ export interface CloudAuthUser {
 /** True only for a role granted server-side in `raw_app_meta_data`. */
 export function isAdminUser(user: CloudAuthUser | null | undefined): boolean {
   return user?.role === 'admin';
+}
+
+/**
+ * Maps the JWT `app_metadata` onto the server-trusted role (AGENTS.md Law 8).
+ * `user_metadata` is client-writable and is NEVER consulted. Any unknown or
+ * missing value degrades to the least-privilege `examiner`.
+ */
+export function roleFromAppMetadata(
+  appMetadata: Record<string, unknown> | null | undefined,
+): CloudRole {
+  const role = appMetadata?.role;
+  if (role === 'admin') return 'admin';
+  if (role === 'phcc_verifier') return 'phcc_verifier';
+  return 'examiner';
+}
+
+/** True for the blinded PHCC verification role (Visit 1/2 reference exams). */
+export function isPhccVerifierUser(user: CloudAuthUser | null | undefined): boolean {
+  return user?.role === 'phcc_verifier';
 }
 
 export class CloudAuthError extends Error {
@@ -72,15 +91,13 @@ const toCloudUser = (
   } | null | undefined,
 ): CloudAuthUser | null => {
   if (!user) return null;
-  const appMeta = user.app_metadata ?? {};
   const userMeta = user.user_metadata ?? {};
   const rawFullName = userMeta.full_name;
-  const rawRole = appMeta.role;
   return {
     id: user.id,
     email: user.email ?? null,
     fullName: typeof rawFullName === 'string' ? rawFullName.trim() || null : null,
-    role: typeof rawRole === 'string' && rawRole === 'admin' ? 'admin' : 'examiner',
+    role: roleFromAppMetadata(user.app_metadata),
   };
 };
 

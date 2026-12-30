@@ -13,7 +13,7 @@
  * value so an exported dataset can always be traced to the exact algorithm that
  * produced the Hirschberg / MRD₁ estimates.
  */
-export const CV_ENGINE_VERSION = 'ocularImageAnalysis-v5.2-classical';
+export const CV_ENGINE_VERSION = 'ocularImageAnalysis-v6.4-classical';
 
 /* ------------------------------------------------------------------ *
  * Canonical geometry
@@ -59,10 +59,26 @@ export const GLARE_SPAN_THRESHOLD = 0.55;
 
 /**
  * Minimum normalized Laplacian variance (0..1 luminance) for an acceptably sharp frame.
- * Calibrated for real classroom mobile photography: the Laplacian is evaluated on the
- * *unblurred* luminance map, so this threshold is far lower than a smoothed-frame value.
+ *
+ * Modern flagship sensors (Samsung Galaxy S24 Ultra, iPhone 15/16) apply Multi-Frame
+ * Noise Reduction (MFNR) that averages several exposures into a very clean but slightly
+ * soft frame. Downscaling that 4000 px frame straight to the 600×300 analysis frame adds
+ * another heavy low-pass, so a perfectly usable clinical photo scored ≈0.0003 and was
+ * wrongly flagged «أعد التصوير». 0.00018 is calibrated for that MFNR + downscale path.
+ *
+ * Sharpness is measured twice: once on the 600×300 frame and once on a sharper
+ * intermediate eye-band crop (see `measureEyeBandSharpness`) so genuine detail that
+ * survives in the sensor frame can rescue a capture that the thumbnail smoothed away.
+ *
+ * For S24 Ultra / recent iPhones with aggressive ISP denoising, we also evaluate
+ * sharpness on a higher-resolution intermediate crop (up to 1200px wide) BEFORE the
+ * heavy downscale to 600×300, so MFNR smoothing + downscale never falsely flags
+ * sharp clinical photos as blurry.
  */
-export const LAPLACIAN_VARIANCE_MIN = 0.0005;
+export const LAPLACIAN_VARIANCE_MIN = 0.00018;
+
+/** Medium smoothing quality for sharpness evaluation on the eye-band crop — preserves more high-freq detail than 'high'. */
+export const SHARPNESS_SMOOTHING_QUALITY: ImageSmoothingQuality = 'medium';
 
 /** Minimum normalized luminance standard deviation (flat / washed-out frame guard). */
 export const CONTRAST_STD_MIN = 0.01;
@@ -130,6 +146,8 @@ export interface EyeLandmarks {
   pupil: ImagePoint | null;
   /** Detected Purkinje / corneal reflex (analysis-frame pixels). */
   reflex: ImagePoint | null;
+  /** Confidence of the automatic reflex detection. */
+  reflexConfidence: 'low' | 'medium' | 'high';
   /** Detected upper eyelid margin used for MRD₁ (analysis-frame pixels). */
   upperLid: ImagePoint | null;
   pupilRadiusPx: number | null;
@@ -433,6 +451,11 @@ const findDarkBlobs = (
  * per-eye search ROI from it. This removes the old dependency on the child
  * filling one exact template position: a face that is smaller, larger, lower or
  * slightly off-centre is still measured instead of falling into manual mode.
+ *
+ * FIX for eyebrow/lash rejection:
+ * - Prefer circularity (aspect 0.55–1.85, fill >= 0.45) over raw darkness
+ * - Reject dark bands touching the top edge of the ROI (eyebrows/lashes)
+ * - Require a clear sclera/iris ring around the pupil (surroundLum boost)
  */
 const locateEyeRois = (
   map: Float32Array,
@@ -455,17 +478,20 @@ const locateEyeRois = (
       const blobHeight = blob.maxY - blob.minY + 1;
       const aspect = blobWidth / blobHeight;
       const fill = blob.area / (blobWidth * blobHeight);
+      // Reject blobs touching top edge (eyebrows/lashes)
+      const touchesTop = blob.minY <= 1;
       return blob.area >= 12
         && blob.area <= 6000
         && blobWidth >= 3
         && blobHeight >= 3
         && blobWidth <= 140
         && blobHeight <= 140
-        && aspect >= 0.32
-        && aspect <= 3.2
-        && fill >= 0.3
-        && blob.cy >= height * 0.05
-        && blob.cy <= height * 0.82;
+        && aspect >= 0.55        // tighter circularity: reject eyebrow bands
+        && aspect <= 1.85
+        && fill >= 0.45          // higher fill: reject irregular lash blobs
+        && blob.cy >= height * 0.08
+        && blob.cy <= height * 0.78
+        && !touchesTop;          // reject eyebrow/lash blobs at top edge
     })
     .sort((a, b) => b.area - a.area)
     .slice(0, 80);
@@ -549,89 +575,6 @@ const locateEyeRois = (
   };
 };
 
-interface DarkComponent {
-  area: number;
-  cx: number;
-  cy: number;
-}
-
-/**
- * 8-connected component of dark pixels that contains the darkest pixel of the
- * eye ROI. Isolating one component keeps eyelashes, brows and temple shadows
- * from dragging the pupil centroid off the true pupil.
- */
-const collectDarkComponent = (
-  map: Float32Array,
-  width: number,
-  height: number,
-  roi: EyeRoi,
-  threshold: number,
-  seedX: number,
-  seedY: number,
-): DarkComponent => {
-  const x0 = Math.max(0, roi.cx - roi.rx, roi.clipMinX ?? 0);
-  const x1 = Math.min(width - 1, roi.cx + roi.rx, roi.clipMaxX ?? width - 1);
-  const y0 = Math.max(0, roi.cy - roi.ry);
-  const y1 = Math.min(height - 1, roi.cy + roi.ry);
-  const localWidth = x1 - x0 + 1;
-  const localHeight = y1 - y0 + 1;
-
-  if (
-    localWidth <= 0 || localHeight <= 0
-    || seedX < x0 || seedX > x1 || seedY < y0 || seedY > y1
-    || map[seedY * width + seedX] > threshold
-  ) {
-    return { area: 0, cx: seedX, cy: seedY };
-  }
-
-  const visited = new Uint8Array(localWidth * localHeight);
-  const queue = new Int32Array(localWidth * localHeight);
-  const start = (seedY - y0) * localWidth + (seedX - x0);
-  visited[start] = 1;
-  queue[0] = start;
-
-  let head = 0;
-  let tail = 1;
-  let area = 0;
-  let sumX = 0;
-  let sumY = 0;
-  let sumWeight = 0;
-
-  while (head < tail) {
-    const localIndex = queue[head];
-    head += 1;
-    const x = x0 + (localIndex % localWidth);
-    const y = y0 + Math.floor(localIndex / localWidth);
-    const luminance = map[y * width + x];
-    const weight = Math.max(0.001, threshold - luminance);
-
-    area += 1;
-    sumX += x * weight;
-    sumY += y * weight;
-    sumWeight += weight;
-
-    for (let dy = -1; dy <= 1; dy += 1) {
-      for (let dx = -1; dx <= 1; dx += 1) {
-        if (dx === 0 && dy === 0) continue;
-        const nx = x + dx;
-        const ny = y + dy;
-        if (nx < x0 || nx > x1 || ny < y0 || ny > y1) continue;
-        if (!insideEllipse(nx, ny, roi)) continue;
-        const neighborLocal = (ny - y0) * localWidth + (nx - x0);
-        if (visited[neighborLocal]) continue;
-        if (map[ny * width + nx] > threshold) continue;
-        visited[neighborLocal] = 1;
-        queue[tail] = neighborLocal;
-        tail += 1;
-      }
-    }
-  }
-
-  return area > 0
-    ? { area, cx: sumX / sumWeight, cy: sumY / sumWeight }
-    : { area: 0, cx: seedX, cy: seedY };
-};
-
 /**
  * Horizontal visible iris diameter, averaged over several rows through the
  * pupil. Each limbus edge is the strongest iris→sclera gradient, which is
@@ -713,6 +656,11 @@ const measureHvid = (
  * The search is constrained to the iris disc so eyelid/sclera highlights can
  * never be mistaken for the reflex, and the winning blob is refined with a
  * luminance-weighted centroid for sub-pixel Hirschberg stability.
+ *
+ * FIX for warm LED flashes on Android/iOS dark brown irides:
+ * - Relax whiteness floor from 0.56 to 0.42
+ * - Relax minSpecular from 0.62 to 0.52 dynamic range
+ * - Add per-eye confidence score (low | medium | high)
  */
 const findCornealReflex = (
   map: Float32Array,
@@ -725,9 +673,9 @@ const findCornealReflex = (
   hvidPx: number | null,
   minLum: number,
   maxLum: number,
-): ImagePoint | null => {
+): { point: ImagePoint | null; confidence: 'low' | 'medium' | 'high' } => {
   const dynamicRange = maxLum - minLum;
-  if (dynamicRange < 0.1) return null;
+  if (dynamicRange < 0.1) return { point: null, confidence: 'low' };
 
   const irisRadius = Math.min(
     roi.rx * 0.95,
@@ -737,7 +685,7 @@ const findCornealReflex = (
   // sclera / limbus highlights out of the candidate set even for large pupils.
   const searchRadius = Math.max(6, Math.min(irisRadius * 0.92, 34));
   const searchRadiusSq = searchRadius * searchRadius;
-  const minSpecular = minLum + dynamicRange * 0.62;
+  const minSpecular = minLum + dynamicRange * 0.52; // relaxed from 0.62
 
   let peakScore = -Infinity;
   let peakX = pupil.x;
@@ -756,7 +704,7 @@ const findCornealReflex = (
 
       const index = (y * width + x) * 4;
       const whiteness = Math.min(data[index], data[index + 1], data[index + 2]) / 255;
-      if (whiteness < 0.56) continue;
+      if (whiteness < 0.42) continue; // relaxed from 0.56 for warm LED flashes
 
       // Prefer the brightest, whitest pixel and only gently penalise distance
       // so a physiologic kappa offset is not pulled back to the pupil centre.
@@ -770,7 +718,7 @@ const findCornealReflex = (
     }
   }
 
-  if (!Number.isFinite(peakScore)) return null;
+  if (!Number.isFinite(peakScore)) return { point: null, confidence: 'low' };
 
   const refineThreshold = Math.max(minLum + dynamicRange * 0.6, peakLum * 0.72);
   let sumWeight = 0;
@@ -790,15 +738,225 @@ const findCornealReflex = (
     }
   }
 
-  return sumWeight > 0
+  const point = sumWeight > 0
     ? { x: sumX / sumWeight, y: sumY / sumWeight }
     : { x: peakX, y: peakY };
+
+  // Confidence based on peak score relative to dynamic range
+  const normalizedScore = peakScore / Math.max(0.001, maxLum);
+  let confidence: 'low' | 'medium' | 'high' = 'low';
+  if (normalizedScore > 0.8) confidence = 'high';
+  else if (normalizedScore > 0.5) confidence = 'medium';
+
+  return { point, confidence };
 };
 
 
 /* ------------------------------------------------------------------ *
  * Per-eye landmark detection
  * ------------------------------------------------------------------ */
+
+/**
+ * A dark connected component scored as a potential pupil.
+ *
+ * The old detector took the single darkest pixel inside a wide ellipse. On dark
+ * brown pediatric irises the darkest pixel is frequently an eyebrow or the lash
+ * line, so the component grew around hair instead of the round pupil. Candidates
+ * are now scored by circularity, aspect ratio, vertical position inside the eye
+ * ROI and the bright sclera/iris ring that surrounds a real pupil.
+ */
+interface PupilCandidate {
+  area: number;
+  cx: number;
+  cy: number;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  meanLum: number;
+  circularity: number;
+  surroundLum: number;
+  aspect: number;
+  verticalPosition: number;
+  score: number;
+}
+
+const collectPupilCandidates = (
+  map: Float32Array,
+  width: number,
+  height: number,
+  roi: EyeRoi,
+  threshold: number,
+  minLum: number,
+  maxLum: number,
+): PupilCandidate[] => {
+  const x0 = Math.max(0, Math.round(roi.cx - roi.rx), roi.clipMinX ?? 0);
+  const x1 = Math.min(width - 1, Math.round(roi.cx + roi.rx), roi.clipMaxX ?? width - 1);
+  const y0 = Math.max(0, Math.round(roi.cy - roi.ry));
+  const y1 = Math.min(height - 1, Math.round(roi.cy + roi.ry));
+  const localWidth = x1 - x0 + 1;
+  const localHeight = y1 - y0 + 1;
+  if (localWidth <= 2 || localHeight <= 2) return [];
+
+  const dynamicRange = Math.max(0.001, maxLum - minLum);
+  const visited = new Uint8Array(localWidth * localHeight);
+  const queue = new Int32Array(localWidth * localHeight);
+  const candidates: PupilCandidate[] = [];
+
+  const roiTop = roi.cy - roi.ry;
+  const roiSpan = Math.max(1, roi.ry * 2);
+
+  for (let startY = y0; startY <= y1; startY += 1) {
+    for (let startX = x0; startX <= x1; startX += 1) {
+      const startLocal = (startY - y0) * localWidth + (startX - x0);
+      if (visited[startLocal]) continue;
+      const startIndex = startY * width + startX;
+      if (map[startIndex] > threshold || !insideEllipse(startX, startY, roi)) continue;
+
+      visited[startLocal] = 1;
+      queue[0] = startLocal;
+      let head = 0;
+      let tail = 1;
+      let area = 0;
+      let sumX = 0;
+      let sumY = 0;
+      let sumLum = 0;
+      let perimeter = 0;
+      let minX = width;
+      let maxX = 0;
+      let minY = height;
+      let maxY = 0;
+
+      while (head < tail) {
+        const localIndex = queue[head];
+        head += 1;
+        const x = x0 + (localIndex % localWidth);
+        const y = y0 + Math.floor(localIndex / localWidth);
+        const index = y * width + x;
+        const luminance = map[index];
+
+        area += 1;
+        sumX += x;
+        sumY += y;
+        sumLum += luminance;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+
+        // 4-neighbour boundary: a pixel is on the perimeter when at least one
+        // side is outside the component (different luminance class / ROI edge).
+        // Kept as explicit loops (no per-pixel array allocation) because this
+        // runs over every dark candidacy in three burst frames on mobile CPUs.
+        for (let dy = -1; dy <= 1; dy += 1) {
+          for (let dx = -1; dx <= 1; dx += 1) {
+            if (dx === 0 && dy === 0) continue;
+            if (dx !== 0 && dy !== 0) continue;
+            const nx = x + dx;
+            const ny = y + dy;
+            const insideBounds = nx >= x0 && nx <= x1 && ny >= y0 && ny <= y1;
+            if (!insideBounds || !insideEllipse(nx, ny, roi)) {
+              perimeter += 1;
+              continue;
+            }
+            const neighbourIndex = ny * width + nx;
+            if (map[neighbourIndex] > threshold) {
+              perimeter += 1;
+              continue;
+            }
+            const neighbourLocal = (ny - y0) * localWidth + (nx - x0);
+            if (visited[neighbourLocal]) continue;
+            visited[neighbourLocal] = 1;
+            queue[tail] = neighbourLocal;
+            tail += 1;
+          }
+        }
+      }
+
+      // --- Shape and context filters --------------------------------------
+      const blobWidth = maxX - minX + 1;
+      const blobHeight = maxY - minY + 1;
+      if (blobWidth < 3 || blobHeight < 3) continue;
+      const aspect = blobWidth / blobHeight;
+      const fill = area / (blobWidth * blobHeight);
+      const radius = Math.sqrt(area / Math.PI);
+      const circularity = perimeter > 0 ? (4 * Math.PI * area) / (perimeter * perimeter) : 0;
+      const cx = sumX / area;
+      const cy = sumY / area;
+      const verticalPosition = (cy - roiTop) / roiSpan;
+      const meanLum = sumLum / area;
+
+      // Real pupils are round-ish, sit below the brow band, and are surrounded
+      // by a brighter iris/sclera ring. Eyebrows are wide/flat, lashes ragged.
+      const strict =
+        area >= 12
+        && area <= 7000
+        && radius <= roi.ry * 0.9
+        && aspect >= 0.6
+        && aspect <= 1.6
+        && fill >= 0.4
+        && circularity >= 0.42
+        && verticalPosition >= 0.26
+        && verticalPosition <= 0.95;
+
+      const relaxed =
+        !strict
+        && area >= 12
+        && area <= 7000
+        && radius <= roi.ry * 0.95
+        && aspect >= 0.45
+        && aspect <= 2.4
+        && fill >= 0.28
+        && circularity >= 0.24
+        && verticalPosition >= 0.18
+        && verticalPosition <= 0.98;
+
+      if (!strict && !relaxed) continue;
+
+      // Bright-surround check: sample a ring just outside the component. A true
+      // pupil is encircled by iris/sclera; an eyebrow patch fades into skin of
+      // similar luminance, so the ring contrast stays small.
+      const ringRadius = Math.max(radius + 3, radius * 1.7);
+      let surroundSum = 0;
+      let surroundCount = 0;
+      for (let step = 0; step < 24; step += 1) {
+        const angle = (step / 24) * Math.PI * 2;
+        const sx = Math.round(cx + Math.cos(angle) * ringRadius);
+        const sy = Math.round(cy + Math.sin(angle) * ringRadius);
+        if (sx < 0 || sx >= width || sy < 0 || sy >= height) continue;
+        const sample = map[sy * width + sx];
+        if (sample <= threshold) continue;
+        surroundSum += sample;
+        surroundCount += 1;
+      }
+      const surroundLum = surroundCount >= 6 ? surroundSum / surroundCount : maxLum;
+      const surroundContrast = surroundLum - meanLum;
+      if (strict && surroundContrast < dynamicRange * 0.08) continue;
+      if (relaxed && surroundContrast <= 0) continue;
+
+      const aspectScore = 1 - Math.min(1, Math.abs(Math.log(aspect)) / Math.log(1.6));
+      const verticalScore = 1 - Math.min(1, Math.abs(verticalPosition - 0.55) / 0.5);
+      const surroundScore = Math.min(1, Math.max(0, surroundContrast / Math.max(0.03, dynamicRange * 0.6)));
+      const darknessScore = Math.min(1, Math.max(0, (threshold - meanLum) / Math.max(0.02, dynamicRange * 0.5)));
+      const sizeScore = 1 - Math.min(1, Math.abs(radius - 13) / 24);
+
+      const score = circularity * 2.6
+        + aspectScore * 1.1
+        + verticalScore * 0.9
+        + surroundScore * 1.7
+        + darknessScore * 0.8
+        + sizeScore * 0.4
+        + (strict ? 0.35 : 0);
+
+      candidates.push({
+        area, cx, cy, minX, maxX, minY, maxY, meanLum, circularity,
+        surroundLum, aspect, verticalPosition, score,
+      });
+    }
+  }
+
+  return candidates.sort((a, b) => b.score - a.score);
+};
 
 const detectEyeLandmarks = (
   blurred: Float32Array,
@@ -811,11 +969,9 @@ const detectEyeLandmarks = (
 ): EyeLandmarks => {
   const roi: EyeRoi = roiOverride ?? EYE_ROI[eye];
 
-  // --- Luminance extrema and the darkest-pixel seed -----------------------
+  // --- Luminance extrema over the eye ROI --------------------------------
   let minLum = 1;
   let maxLum = 0;
-  let seedX: number = roi.cx;
-  let seedY: number = roi.cy;
 
   for (let y = Math.max(0, roi.cy - roi.ry); y <= Math.min(height - 1, roi.cy + roi.ry); y += 1) {
     for (
@@ -825,25 +981,24 @@ const detectEyeLandmarks = (
     ) {
       if (!insideEllipse(x, y, roi)) continue;
       const value = blurred[y * width + x];
-      if (value < minLum) {
-        minLum = value;
-        seedX = x;
-        seedY = y;
-      }
+      if (value < minLum) minLum = value;
       if (value > maxLum) maxLum = value;
     }
   }
 
   const dynamicRange = maxLum - minLum;
 
-  // --- Pupil: one connected dark component containing the darkest pixel ---
-  const darkThreshold = minLum + dynamicRange * 0.2;
-  const component = collectDarkComponent(blurred, width, height, roi, darkThreshold, seedX, seedY);
-  const pupilDetected = dynamicRange >= 0.06 && component.area >= 14 && component.area <= 6000;
-  const pupil: ImagePoint | null = pupilDetected
+  // --- Pupil: best-scoring round dark component (never a blind darkest seed) --
+  const darkThreshold = minLum + dynamicRange * 0.18;
+  const candidates = dynamicRange >= 0.06
+    ? collectPupilCandidates(blurred, width, height, roi, darkThreshold, minLum, maxLum)
+    : [];
+  const component = candidates[0] ?? null;
+  const pupilDetected = Boolean(component && component.area >= 12);
+  const pupil: ImagePoint | null = pupilDetected && component
     ? { x: component.cx, y: component.cy }
     : null;
-  const pupilRadiusPx = pupilDetected
+  const pupilRadiusPx = pupilDetected && component
     ? Math.min(60, Math.max(3, Math.sqrt(component.area / Math.PI)))
     : null;
 
@@ -853,9 +1008,10 @@ const detectEyeLandmarks = (
     : null;
 
   // --- Corneal reflex (Purkinje): brightest specular blob inside the iris --
-  const reflex = pupilDetected && pupil && pupilRadiusPx
+  const reflexResult = pupilDetected && pupil && pupilRadiusPx
     ? findCornealReflex(raw, data, width, height, roi, pupil, pupilRadiusPx, hvidPx, minLum, maxLum)
-    : null;
+    : { point: null, confidence: 'low' as const };
+  const reflex = reflexResult.point;
 
   // --- Specular glare inside the pupil disc -------------------------------
   let pupilPixels = 0;
@@ -879,16 +1035,60 @@ const detectEyeLandmarks = (
   const saturatedPupilRatio = pupilPixels > 0 ? saturatedPixels / pupilPixels : 0;
 
   // --- Upper lid margin for MRD₁ ------------------------------------------
+  // A true lid margin is the skin/lash edge over the upper iris. Three other
+  // edges must never be reported as a lid: the corneal reflex and the pupil's
+  // own rim (both inside the pupil), and the limbus (sclera→iris boundary).
+  // Any of those would fabricate a severe-ptosis MRD₁, so the search is kept
+  // between the detected limbus and the pupil margin, and a candidate is only
+  // accepted when the region above it is brighter than the surrounding iris
+  // (eyelid skin/lashes). Dark or ambiguous frames fall back to the examiner's
+  // one-tap MRD₁ confirmation instead of inventing a value.
   let upperLid: ImagePoint | null = null;
   if (pupilDetected && pupil && pupilRadiusPx) {
-    const start = Math.max(1, Math.round(pupil.y - pupilRadiusPx * 3.4));
-    const end = Math.min(height - 2, Math.round(pupil.y - pupilRadiusPx * 0.35));
+    const irisRadiusPx = hvidPx ? hvidPx / 2 : pupilRadiusPx * 2.5;
+    const start = Math.max(1, Math.round(pupil.y - irisRadiusPx) + 4);
+    // Allow the lid to sit at the pupil margin (ptosis) but never deep inside
+    // the pupil where only the corneal reflex lives.
+    const end = Math.min(height - 2, Math.round(pupil.y - pupilRadiusPx) + 2);
     const columns = [-2, -1, 0, 1, 2]
       .map((offset) => Math.round(pupil.x) + offset)
       .filter((x) => x >= 1 && x < width - 1);
+
+    // Horizontal iris reference: the iris is visible beside the pupil even when
+    // the lid covers its upper part.
+    let irisLumSum = 0;
+    let irisLumCount = 0;
+    for (const direction of [-1, 1]) {
+      const sampleX = Math.round(pupil.x + direction * pupilRadiusPx * 1.35);
+      if (sampleX < 1 || sampleX >= width - 1) continue;
+      for (let offset = -2; offset <= 2; offset += 1) {
+        const sampleY = Math.round(pupil.y) + offset;
+        if (sampleY < 1 || sampleY >= height - 1) continue;
+        irisLumSum += blurred[sampleY * width + sampleX];
+        irisLumCount += 1;
+      }
+    }
+    const irisLum = irisLumCount > 0 ? irisLumSum / irisLumCount : null;
+
     let bestGradient = 0;
     let bestY = -1;
     for (let y = start; y <= end; y += 1) {
+      // Skip edges whose upper side is iris rather than lid skin. The pupil rim
+      // and the limbus both have iris above them in a fully visible eye.
+      let aboveSum = 0;
+      let aboveCount = 0;
+      for (const x of columns) {
+        for (let offset = 3; offset <= 6; offset += 1) {
+          const aboveY = y - offset;
+          if (aboveY < 0) continue;
+          aboveSum += blurred[aboveY * width + x];
+          aboveCount += 1;
+        }
+      }
+      if (aboveCount === 0) continue;
+      const aboveLum = aboveSum / aboveCount;
+      if (irisLum !== null && aboveLum < irisLum + 0.045) continue;
+
       let gradient = 0;
       for (const x of columns) {
         gradient += Math.abs(blurred[(y + 1) * width + x] - blurred[(y - 1) * width + x]);
@@ -911,6 +1111,7 @@ const detectEyeLandmarks = (
     eye,
     pupil,
     reflex,
+    reflexConfidence: reflexResult.confidence,
     upperLid,
     pupilRadiusPx,
     offsetPx,
@@ -918,7 +1119,9 @@ const detectEyeLandmarks = (
     hvidPx,
     hvidSource: hvidPx ? 'detected' : 'standard',
     saturatedPupilRatio,
-    pupilConfidence: pupilDetected ? Math.min(1, component.area / 220) : 0,
+    pupilConfidence: pupilDetected && component
+      ? Math.min(1, 0.3 + component.circularity * 0.45 + Math.min(0.25, component.score * 0.06))
+      : 0,
   };
 };
 
@@ -974,6 +1177,64 @@ export const buildAnalysisFrame = (image: OcularFrameSource, fit: AnalysisFit = 
     canvas,
     transform: { imgWidth, imgHeight, scale, offsetX, offsetY },
   };
+};
+
+/**
+ * Sharpness of the eye band measured on a *sharper intermediate crop*.
+ *
+ * The canonical 600×300 analysis frame is heavily downscaled. On flagship
+ * sensors with Multi-Frame Noise Reduction (S24 Ultra, recent iPhones) the
+ * high-frequency detail that proves focus is already smoothed away by the time
+ * the frame reaches 600×300, so measuring only there produced false blur
+ * advisories. This helper redraws the same band at up to 1200 px straight from
+ * the source (i.e. before the heavy analysis downscale) and evaluates the
+ * unblurred Laplacian there. The final score takes the better of the two
+ * measurements, so a real detail edge can rescue a capture without weakening
+ * the gate for genuinely soft frames.
+ *
+ * For S24 Ultra / recent iPhones with aggressive ISP denoising, we use 'medium'
+ * smoothing quality instead of 'high' to preserve more high-frequency detail
+ * during the intermediate crop draw.
+ */
+const measureEyeBandSharpness = (
+  image: OcularFrameSource,
+  transform: AnalysisTransform,
+  bounds?: FrameBounds,
+): number => {
+  if (!bounds) return 0;
+  const naturalWidth = transform.imgWidth;
+  const naturalHeight = transform.imgHeight;
+  if (naturalWidth < 80 || naturalHeight < 40) return 0;
+
+  const scale = transform.scale;
+  if (!Number.isFinite(scale) || scale <= 0) return 0;
+
+  const x0 = Math.max(0, Math.floor((bounds.x0 - transform.offsetX) / scale));
+  const y0 = Math.max(0, Math.floor((bounds.y0 - transform.offsetY) / scale));
+  const x1 = Math.min(naturalWidth, Math.ceil((bounds.x1 - transform.offsetX) / scale));
+  const y1 = Math.min(naturalHeight, Math.ceil((bounds.y1 - transform.offsetY) / scale));
+  const bandWidth = x1 - x0;
+  const bandHeight = y1 - y0;
+  if (bandWidth < 40 || bandHeight < 20) return 0;
+
+  const targetWidth = Math.round(Math.min(1200, Math.max(600, bandWidth)));
+  const targetHeight = Math.max(40, Math.round((targetWidth * bandHeight) / bandWidth));
+  const canvas = document.createElement('canvas');
+  canvas.width = targetWidth;
+  canvas.height = targetHeight;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return 0;
+
+  try {
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = SHARPNESS_SMOOTHING_QUALITY; // 'medium' preserves more HF detail for MFNR frames
+    ctx.drawImage(image, x0, y0, bandWidth, bandHeight, 0, 0, targetWidth, targetHeight);
+    const pixels = ctx.getImageData(0, 0, targetWidth, targetHeight).data;
+    const map = buildLuminanceMap(pixels, targetWidth, targetHeight);
+    return computeLaplacianVariance(map, targetWidth, targetHeight);
+  } catch {
+    return 0;
+  }
 };
 
 /* ------------------------------------------------------------------ *
@@ -1338,7 +1599,11 @@ export const analyzeOcularFrame = (
   // Sharpness is measured on the *unblurred* luminance map: the 5×5 box blur used
   // for landmark detection destroys the high-frequency detail that actually encodes
   // motion blur, so scoring the blurred map made every classroom photo look soft.
-  const sharpness = computeLaplacianVariance(raw, ANALYSIS_WIDTH, ANALYSIS_HEIGHT, eyeBounds);
+  // The sharper intermediate crop recovers detail already lost in the 600×300
+  // downscale, which is what false-flagged S24 Ultra / iPhone MFNR frames.
+  const analysisSharpness = computeLaplacianVariance(raw, ANALYSIS_WIDTH, ANALYSIS_HEIGHT, eyeBounds);
+  const detailSharpness = measureEyeBandSharpness(image, transform, eyeBounds);
+  const sharpness = Math.max(analysisSharpness, detailSharpness);
   const contrast = computeLuminanceStdDev(blurred, ANALYSIS_WIDTH, ANALYSIS_HEIGHT, eyeBounds);
 
   const glareRatio = Math.max(landmarks.OD.saturatedPupilRatio, landmarks.OS.saturatedPupilRatio);
@@ -1471,6 +1736,7 @@ export const mergeOcularAnalyses = (frames: OcularFrameAnalysis[]): OcularFrameA
       eye,
       pupil,
       reflex,
+      reflexConfidence: 'medium',
       upperLid,
       pupilRadiusPx,
       offsetPx: pupil && reflex ? distance(pupil, reflex) : null,

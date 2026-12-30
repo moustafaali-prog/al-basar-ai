@@ -2,8 +2,8 @@
 const FALLBACK_SUPABASE_URL = 'https://trtdzybvatxvdqmklmwx.supabase.co';
 const FALLBACK_SUPABASE_ANON_KEY = 'sb_publishable_2Mi2teVgdMkaJlqOYWNqcQ_Ft7Y4vLW';
 
-const ENV_SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL ?? '').trim();
-const ENV_SUPABASE_ANON_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY ?? '').trim();
+const ENV_SUPABASE_URL = (import.meta.env?.VITE_SUPABASE_URL ?? '').trim();
+const ENV_SUPABASE_ANON_KEY = (import.meta.env?.VITE_SUPABASE_ANON_KEY ?? '').trim();
 
 const getStored = (key: string): string | null => {
   if (typeof window === 'undefined') return null;

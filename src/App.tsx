@@ -10,13 +10,16 @@ import {
   BookOpen,
   Camera,
   Check,
+  ArrowLeft,
   ChevronLeft,
   ChevronRight,
   Download,
   Eye,
   Fingerprint,
+  Hospital,
   LayoutDashboard,
   Lock,
+  Menu,
   LogIn,
   LogOut,
   RefreshCw,
@@ -24,6 +27,8 @@ import {
   Share,
   Smartphone,
   Sparkles,
+  Stethoscope,
+  Timer,
   UserCheck,
   Wrench,
 } from 'lucide-react';
@@ -31,11 +36,13 @@ import {
 import {
   CalibrationData,
   StudentScreeningRecord,
+  SupervisorSaveResult,
   WHOPreScreenDraft,
   WHOPreScreenResponses,
 } from './types';
 import {
   classifyClinicalDecision,
+  computeBlurCardTier,
   isValidLogmar,
   isUntestableLogmar,
   paperReferral6_12,
@@ -48,29 +55,27 @@ import {
   worseEyeLogMAR,
 } from './utils/acuityMath';
 import {
+  DIGITAL_FIRST_SEQUENCE,
   PARTICIPANT_ID_LAST,
-  crossoverSequenceForParticipantNumber,
+  PAPER_FIRST_SEQUENCE,
+  crossoverAssignmentForParticipant,
   extractParticipantNumber,
   generateParticipantId,
   normalizeParticipantId,
+  randomBlockSeqLabel,
 } from './utils/recordIdentity';
+import { EXTERNAL_EYE_FLAGS, canonicalizeExternalEyeFlag } from './constants/protocolV64';
 import { analyzeRecordMerge } from './utils/recordMerge';
+import { useRecordsStore } from './hooks/useRecordsStore';
+import { useScreeningSession } from './hooks/useScreeningSession';
+import { useDraftAutosave } from './hooks/useDraftAutosave';
+import { useCloudSync } from './hooks/useCloudSync';
 import {
   defaultAgeForGrade,
   readSessionContext,
-  writeSessionContext,
 } from './utils/sessionContext';
-import {
-  clearScreeningDraft,
-  loadScreeningDraft,
-  saveScreeningDraft,
-  type ActiveScreeningDraft,
-} from './utils/screeningDraft';
-import {
-  deleteEyePhoto,
-  getEyePhoto,
-  saveEyePhoto,
-} from './utils/eyePhotoStore';
+import type { ActiveScreeningDraft } from './utils/screeningDraft';
+import { purgeLegacyEyePhotoStore } from './utils/eyePhotoStore';
 import {
   clearRecords as clearIndexedRecords,
   deleteRecord as deleteIndexedRecord,
@@ -85,6 +90,10 @@ import {
 
 import { useFeedback } from './components/FeedbackProvider';
 import { isSupabaseConfigured } from './utils/supabaseConfig';
+import {
+  SUPERVISOR_PROTOCOL_COLUMNS,
+  validateSupervisorUpdate,
+} from './utils/supervisorProtocol';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
 import type { CloudAuthUser } from './utils/supabaseAuth';
 import {
@@ -169,6 +178,11 @@ const AdminDashboard = lazy(() =>
     default: AdminDashboard,
   })),
 );
+const PHCCVerificationPage = lazy(() =>
+  import('./components/PHCCVerificationPage').then(({ PHCCVerificationPage }) => ({
+    default: PHCCVerificationPage,
+  })),
+);
 const ExaminerRecordsPanel = lazy(() =>
   import('./components/ExaminerRecordsPanel').then(({ ExaminerRecordsPanel }) => ({
     default: ExaminerRecordsPanel,
@@ -177,6 +191,11 @@ const ExaminerRecordsPanel = lazy(() =>
 const CloudSettingsPanel = lazy(() =>
   import('./components/CloudSettingsPanel').then(({ CloudSettingsPanel }) => ({
     default: CloudSettingsPanel,
+  })),
+);
+const WashoutTimer = lazy(() =>
+  import('./components/WashoutTimer').then(({ WashoutTimer }) => ({
+    default: WashoutTimer,
   })),
 );
 
@@ -266,6 +285,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('protocol');
   const [lastClinicalTab, setLastClinicalTab] = useState<ClinicalStepId>('protocol');
   const [adminOpen, setAdminOpen] = useState(false);
+  const [phccOpen, setPhccOpen] = useState(false);
   const [qrScannerOpen, setQrScannerOpen] = useState(false);
   const [qrScannerCloseSignal, setQrScannerCloseSignal] = useState(0);
   /** Compact account popover (lock / sign-out) in the top bar. */
@@ -320,12 +340,12 @@ export default function App() {
   // Student Demographics & Protocol State
   const [childId, setChildId] = useState('');
   /**
-   * IRB Option A: the child name is intentionally not collected or stored.
-   * The record is keyed by the pseudonymous `Child_ID` only.
-   * 
-   * NOTE: This field was restored for clinic comparison and staff verification.
-   * It is stored locally and in the database, but NOT included in SPSS exports
-   * (Child_Name column is explicitly set to NULL in mapRecordToSupabaseRow).
+   * Child name for clinic staff verification and independent blinded PHCC
+   * matching (the operational linking key alongside `Child_ID`).
+   *
+   * It is persisted in the draft, synced to Supabase (`child_name`) and
+   * included in `generateLinkingMatchingCSV`, but it is deliberately absent
+   * from the IRB-compliant SPSS analysis export (`generateSPSS_CSV`).
    */
   const [childName, setChildName] = useState('');
   const [consentFlashPhoto, setConsentFlashPhoto] = useState<0 | 1>(1);
@@ -354,6 +374,8 @@ export default function App() {
   const [paperCompletedAt, setPaperCompletedAt] = useState('');
   const [smartStartedAt, setSmartStartedAt] = useState('');
   const [smartCompletedAt, setSmartCompletedAt] = useState('');
+  /** True while Step 2 owns the viewport, including the OD→OS hand-over gate. */
+  const [clinicalAcuityRunning, setClinicalAcuityRunning] = useState(false);
   const [referralPHCC, setReferralPHCC] = useState(INITIAL_SESSION_CONTEXT.referralPHCC);
 
   // Station 1: Paper (6m)
@@ -388,10 +410,9 @@ export default function App() {
   /** ISO timestamp of the first entry into Step 3 (ocular biometry timing). */
   const [biometryStartedAt, setBiometryStartedAt] = useState<string>('');
 
-  // Database state
-  const [records, setRecords] = useState<StudentScreeningRecord[]>([]);
-  /** True once the local dataset has been hydrated from IndexedDB/localStorage. */
-  const [recordsReady, setRecordsReady] = useState<boolean>(false);
+  // Database state — Phase 5: extracted into `useRecordsStore` (verbatim move,
+  // no behaviour change). Owns records + IndexedDB/localStorage persistence.
+  const { records, setRecords, recordsReady, persistRecords } = useRecordsStore(notify);
   /** ISO timestamp of the last local JSON backup export. */
   const [lastBackupAt, setLastBackupAt] = useState<string>(() => {
     try {
@@ -402,7 +423,6 @@ export default function App() {
   });
 
   const [isOnline, setIsOnline] = useState<boolean>(typeof navigator !== 'undefined' ? navigator.onLine : true);
-  const [isSyncing, setIsSyncing] = useState<boolean>(false);
 
   // Cloud auth is optional: local screening always works, cloud sync is opt-in.
   const [cloudUser, setCloudUser] = useState<CloudAuthUser | null>(null);
@@ -423,6 +443,8 @@ export default function App() {
   const [biometricBound, setBiometricBound] = useState<boolean>(() => hasBiometricCredential());
   /** Records waiting for the next cloud sync. */
   const pendingSyncCount = records.filter((record) => record._syncStatus !== 'synced').length;
+  /** Records already confirmed on the supervisor cloud. */
+  const syncedSyncCount = records.length - pendingSyncCount;
 
   /**
    * One shared Supabase auth listener. It is created only when this device
@@ -430,8 +452,6 @@ export default function App() {
    */
   const cloudAuthUnsubscribeRef = useRef<(() => void) | null>(null);
   const cloudAuthSubscribingRef = useRef(false);
-  /** Guards against two concurrent cloud uploads of the same rows. */
-  const syncInFlightRef = useRef(false);
 
   const ensureCloudAuthSubscription = useCallback(async () => {
     if (cloudAuthUnsubscribeRef.current || cloudAuthSubscribingRef.current) return;
@@ -453,9 +473,43 @@ export default function App() {
    * JWT (`app_metadata.role`), which only the Supabase dashboard or a
    * `service_role` key can set. A signed-out device is always an examiner.
    */
-  const effectiveRole: 'admin' | 'examiner' =
-    cloudUser?.role === 'admin' ? 'admin' : 'examiner';
-  const isAdminSession = effectiveRole === 'admin';
+  // Phase 5: sticky session persistence + server-trusted role live in
+  // `useScreeningSession` (verbatim move, no behaviour change).
+  const { effectiveRole, isAdminSession } = useScreeningSession({
+    schoolName,
+    schoolSector,
+    referralPHCC,
+    examinerId,
+    paperExaminerId,
+    smartExaminerId,
+    alternateExaminerId,
+    gradeLevel,
+  }, cloudUser);
+
+  // Phase 5: keep a ref to the latest dataset so the sync/pull callbacks in
+  // `useCloudSync` never read a stale closure.
+  const recordsRef = useRef<StudentScreeningRecord[]>([]);
+  useEffect(() => {
+    recordsRef.current = records;
+  }, [records]);
+
+  // Phase 5: cloud sync orchestration (push, pull, outbox drain) lives in
+  // `useCloudSync` (verbatim move, no behaviour change).
+  const {
+    isSyncing,
+    outboxPending,
+    refreshOutboxCount,
+    syncLocalRecordsToCloud,
+    pullLatestFromCloud,
+  } = useCloudSync({
+    isOnline,
+    cloudUser,
+    isAdminSession,
+    recordsRef,
+    setRecords,
+    persistRecords,
+    notify,
+  });
 
   /* ---------------- Native PWA install experience ---------------- */
   const installPrompt = useInstallPrompt();
@@ -464,6 +518,7 @@ export default function App() {
   const closeOverlayFromBack = useCallback((id: string) => {
     if (id === 'auth') { setCloudLoginOpen(false); setAuthGateMode(false); setSessionActive(true); return; }
     if (id === 'admin') { setAdminOpen(false); return; }
+    if (id === 'phcc') { setPhccOpen(false); return; }
     if (id === 'training') { setIsTrainingOpen(false); return; }
     if (id === 'methodology') { setIsMethodologyOpen(false); return; }
     if (id === 'qr-scanner') {
@@ -485,6 +540,7 @@ export default function App() {
     const overlays: Array<[string, boolean]> = [
       ['auth', cloudLoginOpen],
       ['admin', adminOpen],
+      ['phcc', phccOpen],
       ['training', isTrainingOpen],
       ['methodology', isMethodologyOpen],
       ['qr-scanner', qrScannerOpen],
@@ -513,21 +569,29 @@ export default function App() {
     };
   }, []);
 
-  /**
-   * Auto-retry when the device comes back online.
-   *
-   * Records captured offline stay `pending` in the local store; the moment the
-   * connection returns they are pushed to the supervisor cloud — no manual
-   * "sync" tap and no stale `_syncStatus`.
-   */
+  // Phase 5: the outbox pending count + refresh live in `useCloudSync` (below);
+  // `outboxPending` feeds the calm «X سجل قيد الانتظار» indicator.
+
+  // Coming back online: drain the outbox first (records → SUS → QA duplicates).
   useEffect(() => {
-    if (!isOnline) return;
-    if (!cloudUser || cloudUser.id.startsWith('local-')) return;
-    if (!records.some((record) => record._syncStatus !== 'synced')) return;
-    const timer = window.setTimeout(() => {
-      void syncLocalRecordsToCloud(true);
-    }, 1500);
-    return () => window.clearTimeout(timer);
+    if (!isOnline || !cloudUser || cloudUser.id.startsWith('local-')) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { flushSyncOutbox } = await import('./utils/supabaseClient');
+        const result = await flushSyncOutbox();
+        if (!cancelled && result.flushed > 0) {
+          notify(`تمت مزامنة ${result.flushed} سجل مؤجل من صندوق المزامنة.`, 'success');
+        }
+      } catch {
+        // The queue keeps backoff state; the next online event retries.
+      } finally {
+        if (!cancelled) void refreshOutboxCount();
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOnline, cloudUser?.id]);
 
@@ -550,17 +614,19 @@ export default function App() {
     };
   }, [accountMenuOpen]);
 
-  // Auto-sync pending records when coming online and authenticated
+  /**
+   * Auto-retry when the device comes back online. New/imported/supervisor
+   * edits call the sync path directly, while this effect covers records that
+   * were created while the device was offline.
+   */
   useEffect(() => {
-    if (!isOnline) return;
-    if (!isSupabaseConfigured() || !cloudAuthReady) return;
-    if (!cloudUser) return;
-    const hasPending = records.some(r => r._syncStatus !== 'synced');
-    if (!hasPending) return;
-    const t = setTimeout(() => {
-      void syncLocalRecordsToCloud();
+    if (!isOnline || !cloudAuthReady) return;
+    if (!isSupabaseConfigured() || !cloudUser || cloudUser.id.startsWith('local-')) return;
+    const timer = window.setTimeout(() => {
+      void syncLocalRecordsToCloud(true);
     }, 1200);
-    return () => clearTimeout(t);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOnline, cloudUser?.id, cloudAuthReady]);
 
   // Initialise cloud auth lazily after first paint — it does not block the offline-first UI.
@@ -652,6 +718,8 @@ export default function App() {
     setBiometricBound(hasBiometricCredential());
     // The retired local supervisor PIN is replaced by the server-trusted role.
     purgeLegacyAdminPin();
+    // IRB Option A-RLS: remove any legacy eye-photo IndexedDB on boot.
+    void purgeLegacyEyePhotoStore();
 
     const locked = isSessionLocked();
     const canRestore = Boolean(profile?.rememberMe) && !locked;
@@ -689,307 +757,6 @@ export default function App() {
     setExaminerId((current) => (current.trim() ? current : fullName));
   }, [examinerProfile]);
 
-  /**
-   * Sticky school session: every session-level field is written once and reused
-   * for the next child. Per-child fields (ID, consent, acuity, ocular values)
-   * stay out of this storage key.
-   */
-  useEffect(() => {
-    writeSessionContext({
-      schoolName,
-      schoolSector,
-      referralPHCC,
-      examinerId,
-      paperExaminerId,
-      smartExaminerId,
-      alternateExaminerId,
-      gradeLevel,
-    });
-  }, [
-    schoolName,
-    schoolSector,
-    referralPHCC,
-    examinerId,
-    paperExaminerId,
-    smartExaminerId,
-    alternateExaminerId,
-    gradeLevel,
-  ]);
-
-  /**
-   * Local master dataset helpers.
-   *
-   * The dataset lives in **IndexedDB** (`albasar_master_db`) because the
-   * 5 MB `localStorage` quota is easily exceeded by a busy school morning and
-   * a failed write would silently lose a child's record.
-   *
-   * `localStorage` is kept as a *mirror* (and as the fallback store when
-   * IndexedDB is unavailable, e.g. iOS private browsing). The migration below
-   * copies every legacy record into IndexedDB **without deleting anything**,
-   * so an upgrade can never lose a single student record.
-   */
-  const readLocalMirror = (): StudentScreeningRecord[] => {
-    try {
-      const saved = localStorage.getItem('albasar_master_records_v3');
-      if (!saved) return [];
-      const parsed = JSON.parse(saved);
-      if (!Array.isArray(parsed)) return [];
-      return parsed.filter((row) => row && typeof row === 'object' && typeof row.Child_ID === 'string');
-    } catch {
-      return [];
-    }
-  };
-
-  const writeLocalMirror = (next: StudentScreeningRecord[]): boolean => {
-    try {
-      localStorage.setItem('albasar_master_records_v3', JSON.stringify(next));
-      return true;
-    } catch {
-      // Quota exceeded (5 MB) — IndexedDB still holds the full dataset.
-      return false;
-    }
-  };
-
-  /**
-   * Merge two record lists by `Child_ID`.
-   *
-   * A record that is still `pending` always wins over a `synced` copy, so an
-   * offline edit can never be overwritten by an older cloud snapshot.
-   */
-  const mergeRecordLists = (
-    primary: StudentScreeningRecord[],
-    secondary: StudentScreeningRecord[],
-  ): StudentScreeningRecord[] => {
-    const merged = new Map<string, StudentScreeningRecord>();
-    for (const record of [...primary, ...secondary]) {
-      if (!record || typeof record.Child_ID !== 'string') continue;
-      const key = record.Child_ID.trim();
-      if (!key) continue;
-      const existing = merged.get(key);
-      if (!existing) {
-        merged.set(key, record);
-        continue;
-      }
-      const existingPending = existing._syncStatus !== 'synced';
-      const incomingPending = record._syncStatus !== 'synced';
-      merged.set(key, incomingPending && !existingPending ? record : existing);
-    }
-    return Array.from(merged.values());
-  };
-
-  /**
-   * Persist the whole dataset.
-   *
-   * IndexedDB is the primary store; the `localStorage` mirror is best-effort.
-   * The function resolves to `true` when **either** store accepted the write,
-   * so a full mirror never blocks the clinical workflow.
-   */
-  const persistRecords = async (next: StudentScreeningRecord[]): Promise<boolean> => {
-    const mirrored = writeLocalMirror(next);
-    const indexed = await saveIndexedRecords(next).catch(() => false);
-    if (!indexed && !mirrored) {
-      notify('تعذر حفظ البيانات محلياً؛ لم تُعتمد التغييرات. تحقق من مساحة التخزين وصدّر نسخة احتياطية.', 'error');
-      return false;
-    }
-    return true;
-  };
-
-  /**
-   * Hydrate the local dataset on mount: read IndexedDB, merge the legacy
-   * `localStorage` mirror into it (migration) and write the union back.
-   *
-   * Nothing is ever deleted from the legacy key during the migration, so a
-   * browser crash mid-migration cannot lose data.
-   */
-  useEffect(() => {
-    let cancelled = false;
-    const hydrate = async () => {
-      const localRows = readLocalMirror();
-      const indexedRows = await loadAllRecords().catch(() => null);
-      if (cancelled) return;
-
-      if (indexedRows === null) {
-        // IndexedDB unavailable (private mode / blocked storage): keep using
-        // the localStorage mirror exactly as before.
-        setRecords(localRows);
-        setRecordsReady(true);
-        return;
-      }
-
-      const merged = mergeRecordLists(indexedRows, localRows);
-      setRecords(merged);
-      await persistRecords(merged).catch(() => false);
-      if (!cancelled) setRecordsReady(true);
-    };
-    void hydrate();
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  /**
-   * Push every pending record to Supabase. `compact` is used by the one-tap
-   * top-bar button and keeps the feedback to a single short toast.
-   */
-  const syncLocalRecordsToCloud = async (compact = false) => {
-    if (!isOnline) {
-      notify(compact ? '⚠️ لا يوجد اتصال بالإنترنت.' : 'وضع العمل بدون إنترنت. المزامنة متاحة عند الاتصال.', 'info');
-      return;
-    }
-    if (!isSupabaseConfigured()) {
-      notify('سحابة المشرف غير مُعدة. راجع إعدادات Supabase في لوحة المشرف.', 'info');
-      return;
-    }
-
-    /**
-     * Concurrency guard: a second tap (or the automatic online retry) must
-     * never start a parallel upload of the same rows, which would leave a
-     * stale `_syncStatus` behind.
-     */
-    if (syncInFlightRef.current) {
-      if (!compact) notify('المزامنة قيد التنفيذ بالفعل.', 'info');
-      return;
-    }
-
-    /**
-     * Cloud sync requires a real, signed-in Supabase session.
-     *
-     * The former implementation silently fell back to the public `anon` key.
-     * Because the table carried table-wide SELECT/UPDATE grants, that made
-     * every child's record readable and writable by anyone holding the
-     * publishable key. Records captured offline now simply stay `pending` in
-     * the device's local store until the examiner signs in.
-     */
-    if (!cloudUser || cloudUser.id.startsWith('local-')) {
-      notify(
-        compact
-          ? '⚠️ سجّل الدخول أولاً لمزامنة السجلات — السجلات محفوظة محلياً بأمان.'
-          : 'سجّل الدخول إلى حسابك أولاً: المزامنة السحابية تتطلب حساباً موثقاً، والسجلات تبقى محفوظة محلياً حتى ذلك الحين.',
-        'info',
-      );
-      openCloudLogin();
-      return;
-    }
-
-    const { getSupabaseClient, upsertScreeningRecord } = await import('./utils/supabaseClient');
-    const client = getSupabaseClient();
-    if (!client) {
-      notify('تعذر تهيئة عميل Supabase.', 'error');
-      return;
-    }
-
-    setIsSyncing(true);
-    syncInFlightRef.current = true;
-    try {
-      const pending = records.filter(r => r._syncStatus !== 'synced');
-      if (pending.length === 0) {
-        if (isAdminSession) {
-          // A supervisor's own device usually has nothing to upload. Pull the
-          // examination rows collected by every examiner instead of stopping.
-          await pullLatestFromCloud();
-        } else {
-          notify(compact ? '✅ تمت المزامنة — لا توجد سجلات معلّقة.' : 'لا توجد سجلات بانتظار المزامنة.', 'success');
-        }
-        setIsSyncing(false);
-        return;
-      }
-      let syncedCount = 0;
-      const syncedIds = new Set<string>();
-      const droppedColumns = new Set<string>();
-      let lastError = '';
-
-      // IRB Option A: the eye photo is never uploaded to `screening-photos` and
-      // `eye_photo_url` is always written as null. The blob stays local/in-RAM.
-      for (const rec of pending) {
-        try {
-          // This prevents stale local Owner_ID values from breaking RLS.
-          rec.Owner_ID = cloudUser.id;
-          const diag = await upsertScreeningRecord(rec, cloudUser.id);
-          diag.droppedColumns?.forEach((column) => droppedColumns.add(column));
-          syncedIds.add(rec.Child_ID);
-          syncedCount++;
-        } catch (error) {
-          lastError = error instanceof Error ? error.message : String(error);
-          console.error('Supabase upsert error', rec.Child_ID, lastError);
-        }
-      }
-
-      if (syncedCount > 0) {
-        const next = records.map(r => syncedIds.has(r.Child_ID) ? { ...r, _syncStatus: 'synced' as const } : r);
-        if (await persistRecords(next)) setRecords(next);
-        const failedCount = pending.length - syncedCount;
-        const droppedNote = droppedColumns.size > 0
-          ? ` حقول غير موجودة في جدول Supabase وتم تجاوزها: ${Array.from(droppedColumns).join('، ')}. نفّذ supabase/schema.sql لتفعيلها.`
-          : '';
-        if (compact) {
-          notify(
-            failedCount > 0
-              ? `⚠️ تمت مزامنة ${syncedCount} سجل — تعذر مزامنة ${failedCount}.`
-              : '✅ تمت المزامنة',
-            failedCount > 0 || droppedColumns.size > 0 ? 'info' : 'success',
-          );
-        } else {
-          notify(
-            `تمت مزامنة ${syncedCount} سجل مع سحابة المشرف.${failedCount > 0 ? ` تعذر مزامنة ${failedCount} سجل: ${lastError}` : ''}${droppedNote}`,
-            failedCount > 0 || droppedColumns.size > 0 ? 'info' : 'success'
-          );
-        }
-      } else {
-        notify(`فشلت المزامنة: ${lastError || 'تحقق من الاتصال وإعدادات Supabase.'}`, 'error');
-      }
-
-      if (isAdminSession) {
-        // Refresh the supervisor dataset after an upload so newly synced
-        // examiner rows appear in the live dashboard immediately.
-        await pullLatestFromCloud();
-      }
-    } catch (e) {
-      console.error(e);
-      notify(`خطأ أثناء المزامنة: ${e instanceof Error ? e.message : String(e)}`, 'error');
-    } finally {
-      syncInFlightRef.current = false;
-      setIsSyncing(false);
-    }
-  };
-
-  /**
-   * Pull the latest rows from Supabase and merge them into the local offline
-   * database. RLS decides which rows the current role may read.
-   */
-  const pullLatestFromCloud = async () => {
-    if (!isOnline) {
-      notify('وضع العمل بدون إنترنت. لا يمكن سحب أحدث السجلات.', 'info');
-      return;
-    }
-    if (!isSupabaseConfigured()) {
-      notify('سحابة المشرف غير مُعدة.', 'info');
-      return;
-    }
-    setIsSyncing(true);
-    try {
-      const { fetchScreeningRecords } = await import('./utils/supabaseClient');
-      const incoming = await fetchScreeningRecords();
-      if (incoming.length === 0) {
-        notify('لا توجد سجلات في السحابة.', 'info');
-        return;
-      }
-      const merged = [...records];
-      for (const rec of incoming) {
-        const idx = merged.findIndex(r => r.Child_ID === rec.Child_ID);
-        if (idx >= 0) merged[idx] = rec;
-        else merged.push(rec);
-      }
-      if (await persistRecords(merged)) setRecords(merged);
-      notify(`تم سحب ${incoming.length} سجل من السحابة ودمجها محلياً.`, 'success');
-    } catch (e) {
-      console.error(e);
-      notify(`فشل سحب السجلات من السحابة: ${e instanceof Error ? e.message : String(e)}`, 'error');
-    } finally {
-      setIsSyncing(false);
-    }
-  };
-
   // When a supervisor opens the live dashboard, immediately pull records that
   // examiner devices have already synced instead of showing only this browser's
   // local dataset.
@@ -1000,11 +767,82 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [adminOpen, adminPanel, isAdminSession]);
 
-  const handleUpdateRecord = async (updated: StudentScreeningRecord) => {
+  /**
+   * Shared supervisor/reference-standard save path.
+   *
+   * The complete edit is persisted to IndexedDB first, then an immediate
+   * authenticated Supabase upsert is attempted. The row becomes `synced` only
+   * after the cloud accepts every field; a missing schema column or network
+   * failure leaves the complete edit pending for a safe retry.
+   */
+  const handleUpdateRecord = async (
+    updated: StudentScreeningRecord,
+  ): Promise<SupervisorSaveResult> => {
+    const validationError = validateSupervisorUpdate(updated);
+    if (validationError) {
+      notify(validationError, 'error');
+      return { saved: false, cloudSynced: false, message: validationError };
+    }
+
     const pendingRecord: StudentScreeningRecord = { ...updated, _syncStatus: 'pending' };
-    const updatedList = records.map((r) => (r.Child_ID === updated.Child_ID ? pendingRecord : r));
-    if (!(await persistRecords(updatedList))) return;
+    const updatedList = records.map((record) => (
+      record.Child_ID === updated.Child_ID ? pendingRecord : record
+    ));
+    if (!(await persistRecords(updatedList))) {
+      const message = 'تعذر حفظ التعديل محلياً؛ لم تُعتمد تغييرات المشرف.';
+      notify(message, 'error');
+      return { saved: false, cloudSynced: false, message };
+    }
     setRecords(updatedList);
+
+    if (!isOnline) {
+      const message = 'حُفظ التعديل محلياً وهو بانتظار المزامنة عند عودة الاتصال.';
+      notify(message, 'info');
+      return { saved: true, cloudSynced: false, message };
+    }
+    if (!isSupabaseConfigured() || !cloudUser || cloudUser.id.startsWith('local-')) {
+      const message = 'حُفظ التعديل محلياً؛ سجّل الدخول إلى حساب المشرف لإرساله إلى Supabase.';
+      notify(message, 'info');
+      return { saved: true, cloudSynced: false, message };
+    }
+
+    try {
+      const { upsertScreeningRecord } = await import('./utils/supabaseClient');
+      const ownerId = pendingRecord.Owner_ID || cloudUser.id;
+      const diagnostic = await upsertScreeningRecord(pendingRecord, ownerId);
+      const droppedColumns = diagnostic.droppedColumns ?? [];
+      if (droppedColumns.length > 0) {
+        const criticalColumns = droppedColumns.filter((column) =>
+          (SUPERVISOR_PROTOCOL_COLUMNS as readonly string[]).includes(column),
+        );
+        const detail = criticalColumns.length > 0 ? criticalColumns.join('، ') : droppedColumns.join('، ');
+        const message = `حُفظ التعديل محلياً، لكن قاعدة البيانات تفتقد حقول البروتوكول: ${detail}. نفّذ supabase/quick-migration.sql ثم أعد المزامنة.`;
+        notify(message, 'error');
+        return { saved: true, cloudSynced: false, message };
+      }
+
+      const syncedRecord: StudentScreeningRecord = {
+        ...pendingRecord,
+        Owner_ID: ownerId,
+        _syncStatus: 'synced',
+      };
+      const syncedList = updatedList.map((record) => (
+        record.Child_ID === pendingRecord.Child_ID ? syncedRecord : record
+      ));
+      if (!(await persistRecords(syncedList))) {
+        const message = 'رُفع التعديل إلى Supabase، لكن تعذر تحديث حالة IndexedDB؛ سيعاد المحاولة.';
+        notify(message, 'error');
+        return { saved: true, cloudSynced: true, message };
+      }
+      setRecords(syncedList);
+      const message = 'حُفظت تحديثات المعيار المرجعي والزيارة الثانية محلياً وفي Supabase.';
+      notify(message, 'success');
+      return { saved: true, cloudSynced: true, message };
+    } catch (error) {
+      const message = `حُفظ التعديل محلياً، لكن تعذر إرساله إلى Supabase: ${error instanceof Error ? error.message : String(error)}`;
+      notify(message, 'error');
+      return { saved: true, cloudSynced: false, message };
+    }
   };
 
   const handleImportRecords = async (incoming: StudentScreeningRecord[]) => {
@@ -1160,13 +998,10 @@ export default function App() {
 
   const generateNextId = (sourceRecords: StudentScreeningRecord[] = records) => {
     /**
-     * Device-scoped protocol IDs (`BAB-A4F-101`).
-     *
-     * The numeric tail keeps its SPIRIT Item 16 meaning (parity drives the
-     * paper-first / digital-first crossover), while the 3-character device
-     * prefix makes the code globally unique. Without it, two teams screening
-     * different schools offline would both mint `BAB-101` and one team's
-     * record would silently overwrite the other's on sync.
+     * Device-scoped protocol IDs (`BAB-A4F-007`) inside the frozen frame
+     * BAB-001..540. The 3-character device prefix makes the code globally
+     * unique; the stratified permuted-block randomization (below) assigns the
+     * crossover sequence — ID parity no longer plays any role (Protocol v6.4).
      */
     const deviceId = examinerProfile?.deviceId || getOrCreateDeviceId();
     const nextId = generateParticipantId(
@@ -1179,7 +1014,14 @@ export default function App() {
     // The full reset below only applies when moving to the NEXT participant.
     const freshRegistration = !childId.trim();
     setChildId(nextId);
-    setCrossoverSequence('PAPER_FIRST');
+    setChildName('');
+    setCrossoverSequence(
+      crossoverAssignmentForParticipant({
+        schoolId: schoolIdFromName(schoolName),
+        participantNumber: nextNumber,
+        ageYears: defaultAgeForGrade(gradeLevel),
+      }).sequence,
+    );
     if (nextNumber > PARTICIPANT_ID_LAST) {
       notify(`تم استكمال إطار العينة المعتمد (BAB-${PARTICIPANT_ID_LAST}). راجع بروتوكول الدراسة قبل تسجيل مشاركين إضافيين.`, 'info');
     }
@@ -1218,11 +1060,21 @@ export default function App() {
     setBiometryStartedAt('');
   };
 
-  // Typing (or QR-scanning) a BAB-xxx code re-assigns the counterbalanced
-  // crossover sequence from the numeric ID parity (SPIRIT Item 16).
+  // Typing (or QR-scanning) a BAB-xxx code re-assigns the stratified
+  // permuted-block crossover (Protocol v6.4: seed 20261227, blocks 4/6,
+  // stratified by School_ID × age group 6–8 / 9–12).
   const handleChildIdChange = (id: string) => {
     setChildId(id);
-    setCrossoverSequence('PAPER_FIRST');
+    const number = extractParticipantNumber(id);
+    setCrossoverSequence(
+      number === null
+        ? 'PAPER_FIRST'
+        : crossoverAssignmentForParticipant({
+            schoolId: schoolIdFromName(schoolName),
+            participantNumber: number,
+            ageYears,
+          }).sequence,
+    );
   };
 
   const handleCommitRecord = async () => {
@@ -1329,6 +1181,21 @@ export default function App() {
         ? 'MODEL_REVIEW' as const
         : decision.urgency;
 
+    // Official WHO Sec 3.4 external-eye flags (legacy finding ids are mapped).
+    const canonicalExternalFindings = externalEyeFindings.map(canonicalizeExternalEyeFlag);
+    const externalEyeFlagValue = (flagId: string): 0 | 1 | null =>
+      externalEyeScreened ? (canonicalExternalFindings.includes(flagId) ? 1 : 0) : null;
+
+    // WHO pre-screen history flags (1/0; null when the answer is unknown).
+    const preScreenCode = (answer: string): number | null =>
+      answer === 'YES' ? 1 : answer === 'NO' ? 0 : null;
+    const preParentTeacherConcern: number | null =
+      whoPreScreen.parentVisionConcern === 'YES' || whoPreScreen.teacherVisionConcern === 'YES'
+        ? 1
+        : whoPreScreen.parentVisionConcern === 'NO' && whoPreScreen.teacherVisionConcern === 'NO'
+          ? 0
+          : null;
+
     // `CV_Capture_Method`: 0 = camera skipped (no flash-photo consent),
     // otherwise mirrors the AI capture provenance (1 auto, 2 retake, 3 manual).
     const cvCaptureMethod = consentRefusedPhoto ? 0 : (aiQualityFlag || 3);
@@ -1344,7 +1211,7 @@ export default function App() {
     const environment = detectDeviceEnvironment();
     const cvEngineVersion = await import('./utils/ocularImageAnalysis')
       .then((module) => module.CV_ENGINE_VERSION)
-      .catch(() => 'ocularImageAnalysis-v5.2-classical');
+      .catch(() => 'ocularImageAnalysis-v6.4-classical');
 
     // Step 3 (ocular biometry) duration — the smart acuity stopwatch only
     // covers Step 2, so the total smart time is Step 2 + Step 3.
@@ -1352,18 +1219,37 @@ export default function App() {
       ? Math.max(0, (Date.now() - Date.parse(biometryStartedAt)) / 1000)
       : 0;
 
-    // Blur tier used by the counselling card: 1 = mild, 2 = moderate, 3 = severe.
+    // Blur tier used by the counselling card (Protocol v6.4 tiers 0–3):
+    // 0 = none, 1 = mild (6/18 / IOD / non-urgent review flag), 2 = moderate
+    // (6/24), 3 = severe or an urgent red flag (incl. WHO code 88).
     const worseSmart = worseEyeLogMAR(odLog, osLog);
-    const blurCardTier = worseSmart === null ? 1 : worseSmart >= 0.30 ? 3 : worseSmart >= 0.20 ? 2 : 1;
+    const blurCardTier = computeBlurCardTier({
+      worstLogmar: worseSmart,
+      iod,
+      untestable: smartUntestable,
+      externalEyeFindings,
+      diabetes: whoPreScreen.diabetes === 'YES',
+      eyePainOrSevereItch: whoPreScreen.eyePainOrSevereItch === 'YES',
+      hirschbergMM: consentRefusedPhoto ? null : hirschbergMM,
+      mrd1MM: consentRefusedPhoto ? null : mrd1MM,
+      asthenopiaScore,
+    });
 
-    // Counterbalanced block label (A/B) mirrors the crossover assignment.
-    const randomBlockSeq = crossoverSequence === 'PAPER_FIRST' ? 'BLOCK_A' : 'BLOCK_B';
+    // Stratified permuted-block randomization label (Protocol v6.4).
+    const randomBlockSeq = randomBlockSeqLabel(
+      schoolIdFromName(schoolName),
+      extractParticipantNumber(childId) ?? 0,
+      ageYears,
+    );
+
+    const examDateTime = new Date().toISOString();
 
     const newRecord: StudentScreeningRecord = {
       Child_ID: childId.trim() || 'BAB-Unknown',
-      // Child name is stored locally for clinic staff verification and inter-clinic comparison
-      // but is NOT included in SPSS exports (set to NULL in mapRecordToSupabaseRow)
-      Child_Name: childName || undefined,
+      // Child name: kept for clinic staff verification and PHCC matching. It syncs
+      // to Supabase but is excluded from the IRB-compliant SPSS analysis export
+      // (only generateLinkingMatchingCSV includes it).
+      Child_Name: childName.replace(/\s+/g, ' ').trim() || undefined,
       Examiner_ID: examinerId.trim(),
       Examiner_Full_Name: examinerProfile?.fullName?.trim() || examinerId.trim(),
       Device_ID: examinerProfile?.deviceId?.trim() || getOrCreateDeviceId(),
@@ -1374,10 +1260,15 @@ export default function App() {
       Smart_Examiner_ID: smartExaminerId.trim(),
       Smart_Started_At: smartStartedAt,
       Smart_Completed_At: smartCompletedAt,
+      // Official Protocol v6.4 column mirrors (SPSS Table 8 #03/#04/#11).
+      Examiner_ID_Paper: paperExaminerId.trim(),
+      Examiner_ID_AI: smartExaminerId.trim(),
+      Exam_Date_Time: examDateTime,
       Parental_Consent: parentalConsent,
       Consent_Flash_Photo: consentFlashPhoto,
+      Consent_Vision: parentalConsent,
       Child_Assent: whoPreScreen.childAssent === 'YES' ? 'YES' : whoPreScreen.childAssent === 'NO' ? 'NO' : undefined,
-      Examination_Date: new Date().toISOString(),
+      Examination_Date: examDateTime,
       School_Name: schoolName,
       School_Sector: schoolSector,
       School_ID: schoolIdFromName(schoolName),
@@ -1386,8 +1277,14 @@ export default function App() {
       Age_Years: ageYears,
       Age_Months: ageYears * 12,
       Gender: gender,
+      Biological_Sex: gender,
       Wears_Glasses: wearsGlasses,
+      Baseline_Spectacle_Use: wearsGlasses,
       Baseline_Spectacle_Source: whoPreScreen.spectacles || 'UNKNOWN',
+      // Official WHO pre-screen history flags (Table 8 #30–32).
+      Pre_Has_Diabetes: preScreenCode(whoPreScreen.diabetes),
+      Pre_Eye_Pain_Itching: preScreenCode(whoPreScreen.eyePainOrSevereItch),
+      Pre_Parent_Teacher_Concern: preParentTeacherConcern,
       Random_Block_Seq: randomBlockSeq,
       Exam_Period_AI: 'AI_PERIOD_1',
       Optotype_Chart_AgeRule: chartMode === 'HOTV' ? 'HOTV_MATCHING_CARD' : 'TUMBLING_E_DIRECTION',
@@ -1417,17 +1314,24 @@ export default function App() {
         externalEyeFindings,
         externalEyeOther,
       },
-      Crossover_Sequence: crossoverSequence,
+      Crossover_Sequence: crossoverSequence === 'DIGITAL_FIRST' ? DIGITAL_FIRST_SEQUENCE : PAPER_FIRST_SEQUENCE,
       Paper_Snellen_OD: paperOd,
-      Paper_LogMAR_OD: round2(pLogOd),
+      Paper_LogMAR_OD: round2(pLogOd === UNTTESTABLE_LOGMAR ? null : pLogOd),
       Paper_Snellen_OS: paperOs,
-      Paper_LogMAR_OS: round2(pLogOs),
+      Paper_LogMAR_OS: round2(pLogOs === UNTTESTABLE_LOGMAR ? null : pLogOs),
       Paper_LogMAR_Worse: round2(paperLogWorse),
       Paper_Time_Sec: paperTimeSec,
       Paper_Referral: paperRef,
       Paper_Untestable_Flag: paperUntestable ? 1 : 0,
       Paper_Untestable_Reason: paperUntestable ? untestableReason : 0,
       Snellen6m_Refer_6_9_5: snellen6mRefer6_9_5(paperOd, paperOs),
+      // Official Protocol v6.4 Station B mirrors (Table 8 #33–39).
+      Snellen6m_LogMAR_OD: round2(pLogOd === UNTTESTABLE_LOGMAR ? null : pLogOd),
+      Snellen6m_LogMAR_OS: round2(pLogOs === UNTTESTABLE_LOGMAR ? null : pLogOs),
+      Snellen6m_LogMAR_Worse: round2(paperLogWorse),
+      Snellen6m_Untestable_Flag: paperUntestable ? 1 : 0,
+      Snellen6m_Refer_6_12: paperRef,
+      Snellen6m_Time_Sec: paperTimeSec,
       Smart_Snellen_OD: smartOd,
       Smart_Acuity_OD_Below_Test_Range: smartOd === 'أقل من 6/60',
       Smart_LogMAR_OD: smartOdLogForStorage,
@@ -1439,12 +1343,15 @@ export default function App() {
       Smart_Time_Sec: smartTimeSec,
       Smart_Acuity_Time_Sec: smartTimeSec,
       Smart_Total_Time_Sec: Math.round((smartTimeSec + biometrySeconds) * 10) / 10,
-      Smart_Acuity_Refer_6_12: smartAcuityRefer6_12(smartOd, smartOs),
+      Smart_Acuity_Refer_6_12: smartAcuityRefer6_12(smartOd, smartOs, iod),
       Smart_Acuity_Refer_6_9_5: smartAcuityRefer6_9_5(smartOd, smartOs),
       Smart_Untestable_Flag: smartUntestable ? 1 : 0,
       Smart_Untestable_Reason: smartUntestable ? untestableReason : 0,
       Hirschberg_Asym_mm: consentRefusedPhoto ? null : round2(hirschbergMM),
       Hirschberg_Prism_Diopters: consentRefusedPhoto ? null : Math.round(hirschbergMM * 15),
+      // Official Protocol v6.4 CV mirrors (Table 8 #49–50).
+      Hirschberg_Nasal_Asym_mm: consentRefusedPhoto ? null : round2(hirschbergMM),
+      Hirschberg_Prism_Delta: consentRefusedPhoto ? null : Math.round(hirschbergMM * 15),
       MRD1_Min_mm: consentRefusedPhoto ? null : round2(mrd1MM),
       Triage_Ocular_Flag: consentRefusedPhoto ? 0 : triageOcularFlag,
       AI_Quality_Flag: consentRefusedPhoto ? 0 : (aiQualityFlag || 3),
@@ -1454,6 +1361,12 @@ export default function App() {
       CV_Failure_Retry_Count: Math.max(0, captureAttemptCount - 1),
       Blur_Card_Tier: blurCardTier,
       Asthenopia_Score: asthenopiaScore,
+      // Official WHO Sec 3.4 external-eye flags + exploratory asthenopia (Table 8 #57–61).
+      Ext_Eyelid_Crust_Pus: externalEyeFlagValue(EXTERNAL_EYE_FLAGS[0]),
+      Ext_Watery_Discharge: externalEyeFlagValue(EXTERNAL_EYE_FLAGS[1]),
+      Ext_Conjunctival_Redness: externalEyeFlagValue(EXTERNAL_EYE_FLAGS[2]),
+      Ext_Corneal_Haziness: externalEyeFlagValue(EXTERNAL_EYE_FLAGS[3]),
+      Local_Asthenopia_Score: asthenopiaScore,
       Final_Triage_Referral: actualReferral,
       AlBasar_Composite_Refer_6_12: compositeRefer,
       Actual_Referral_Issued: actualReferral,
@@ -1467,7 +1380,8 @@ export default function App() {
       Ref_Target_Strabismus: 9,
       Ref_Target_Ptosis: 9,
       Ref_Target_External_Eye: 9,
-      FollowUp_Attendance_Status: 9,
+      // Protocol v6.4: Visit-2 codes stay unset (system-missing) until the
+      // supervisor enters them; there is no "not verified" sentinel anymore.
       FollowUp_Provider_Type: 0,
       FollowUp_Diagnostic_Done: 0,
       FollowUp_Transfer_Dropout_Flag: 0,
@@ -1476,7 +1390,6 @@ export default function App() {
       Spectacles_Prescribed: 0,
       Spectacles_Dispensed_Source: 0,
       Days_to_Dispensing: null,
-      Academic_Status_Note: '',
     };
 
     const updated = [newRecord, ...records];
@@ -1486,12 +1399,10 @@ export default function App() {
 
     notify(`حُفظ فحص التلميذ ${newRecord.Child_ID}. بدأ سجل تلميذ جديد.`, 'success');
     // Clear active draft after successful commit.
-    clearScreeningDraft();
+    clearDraft();
+    setChildName('');
     // IRB Option A: the diagnostic photo is RAM-only for a saved record.
     setEyePhoto(null);
-    deleteEyePhoto('__active_draft__').catch(() => {});
-    // Remove any stale local blob that an older build may have stored for this child.
-    deleteEyePhoto(newRecord.Child_ID).catch(() => {});
     setConsentFlashPhoto(1);
     generateNextId(updated);
     setActiveTab('protocol');
@@ -1521,19 +1432,8 @@ export default function App() {
     if (!smartStartedAt) setChartMode(derivedChartMode);
   }, [derivedChartMode, smartStartedAt]);
 
-  const draftHydratedRef = useRef(false);
-  const liveDraftRef = useRef<ActiveScreeningDraft | null>(null);
-  // The first auto-save pass still sees pre-hydration state. Skipping it
-  // prevents a freshly loaded draft from being overwritten with empty fields.
-  const skipInitialDraftSaveRef = useRef(true);
-
-  // Hydrate active screening draft on first mount before user interaction.
-  useEffect(() => {
-    const draft = loadScreeningDraft();
-    // Enable auto-save even when there is no previous draft; otherwise a new
-    // screening session would never be persisted until after a reload.
-    draftHydratedRef.current = true;
-    if (!draft) return;
+  /** Phase 5: apply a restored draft to the host state fields (RAM-only). */
+  const applyDraft = (draft: ActiveScreeningDraft) => {
     setChildId(draft.childId ?? '');
     setConsentFlashPhoto(draft.consentFlashPhoto ?? 1);
     setGradeLevel(draft.gradeLevel ?? INITIAL_SESSION_CONTEXT.gradeLevel ?? 1);
@@ -1563,23 +1463,29 @@ export default function App() {
     setExternalEyeScreened(draft.externalEyeScreened ?? false);
     const stepMap: Record<number, ClinicalStepId> = { 1: 'protocol', 2: 'acuity', 3: 'biometry', 4: 'cdss' };
     setActiveTab(stepMap[draft.activeStep] ?? 'protocol');
-    if (draft.hasDraftPhoto) {
-      getEyePhoto('__active_draft__').then((blob) => {
-        if (blob) setEyePhoto({ blob, dataUrl: URL.createObjectURL(blob) });
-      }).catch(() => {});
-    }
-    notify('💾 تم استعادة بيانات التلميذ الحالي', 'info');
-  }, []);
+  };
 
-  // Auto-save draft on any screening field change, and persist eye photo.
-  useEffect(() => {
-    if (!draftHydratedRef.current) return;
-    if (skipInitialDraftSaveRef.current) {
-      skipInitialDraftSaveRef.current = false;
-      return;
-    }
+  const buildDraft = useCallback((): ActiveScreeningDraft | null => {
     const activeStep: 1 | 2 | 3 | 4 = activeTab === 'protocol' ? 1 : activeTab === 'acuity' ? 2 : activeTab === 'biometry' ? 3 : 4;
-    const draft: ActiveScreeningDraft = {
+    const hasDraftContent =
+      parentalConsent === 1 ||
+      gender !== '' ||
+      wearsGlasses === 0 ||
+      wearsGlasses === 1 ||
+      Object.values(whoPreScreen).some((value) => value !== '') ||
+      Boolean(paperStartedAt || smartStartedAt) ||
+      Boolean(paperOd.trim() || paperOs.trim() || smartOd.trim() || smartOs.trim()) ||
+      activeTab !== 'protocol' ||
+      externalEyeScreened ||
+      externalEyeFindings.length > 0 ||
+      externalEyeOther.trim() !== '' ||
+      hirschbergRecorded ||
+      mrd1Recorded ||
+      aiQualityFlag > 0 ||
+      triageOcularFlag > 0 ||
+      asthenopiaScore > 0;
+    if (!hasDraftContent) return null;
+    return {
       version: 1,
       updatedAt: Date.now(),
       activeStep,
@@ -1610,42 +1516,7 @@ export default function App() {
       externalEyeFindings,
       externalEyeOther,
       externalEyeScreened,
-      hasDraftPhoto: Boolean(eyePhoto),
     };
-    // An auto-generated Child_ID alone is not user work: after a successful
-    // commit the next participant already has a fresh ID, and saving that as a
-    // draft would resurrect a blank form (and a false "restored" notice).
-    const hasDraftContent =
-      parentalConsent === 1 ||
-      gender !== '' ||
-      wearsGlasses === 0 ||
-      wearsGlasses === 1 ||
-      Object.values(whoPreScreen).some((value) => value !== '') ||
-      Boolean(paperStartedAt || smartStartedAt) ||
-      Boolean(paperOd.trim() || paperOs.trim() || smartOd.trim() || smartOs.trim()) ||
-      activeTab !== 'protocol' ||
-      Boolean(eyePhoto) ||
-      externalEyeScreened ||
-      externalEyeFindings.length > 0 ||
-      externalEyeOther.trim() !== '' ||
-      hirschbergRecorded ||
-      mrd1Recorded ||
-      aiQualityFlag > 0 ||
-      triageOcularFlag > 0 ||
-      asthenopiaScore > 0;
-    if (!hasDraftContent) {
-      liveDraftRef.current = null;
-      clearScreeningDraft();
-      deleteEyePhoto('__active_draft__').catch(() => {});
-      return;
-    }
-    liveDraftRef.current = draft;
-    saveScreeningDraft(draft);
-    if (eyePhoto?.blob) {
-      saveEyePhoto('__active_draft__', eyePhoto.blob).catch(() => {});
-    } else {
-      deleteEyePhoto('__active_draft__').catch(() => {});
-    }
   }, [
     activeTab,
     childId,
@@ -1675,26 +1546,10 @@ export default function App() {
     externalEyeFindings,
     externalEyeOther,
     externalEyeScreened,
-    eyePhoto,
   ]);
 
-  // Force synchronous flush on mobile app switch / lock
-  useEffect(() => {
-    const handleVisibility = () => {
-      if (document.visibilityState === 'hidden' && liveDraftRef.current) {
-        saveScreeningDraft(liveDraftRef.current);
-      }
-    };
-    const handlePageHide = () => {
-      if (liveDraftRef.current) saveScreeningDraft(liveDraftRef.current);
-    };
-    document.addEventListener('visibilitychange', handleVisibility);
-    window.addEventListener('pagehide', handlePageHide);
-    return () => {
-      document.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('pagehide', handlePageHide);
-    };
-  }, []);
+  // Phase 5: draft hydration + autosave + visibility flush live in the hook.
+  const { clearDraft, hasLiveDraft, flushDraft } = useDraftAutosave({ buildDraft, applyDraft, notify });
 
   const canNavigateTo = (tabId: ClinicalStepId) => {
     if (anyStationStarted && !bothStationsComplete) return tabId === activeTab;
@@ -1722,9 +1577,7 @@ export default function App() {
 
   /** Native-app feel: every step change starts the reader at the top. */
   useEffect(() => {
-    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    const behavior: ScrollBehavior = reduceMotion ? 'auto' : 'smooth';
-    window.scrollTo({ top: 0, behavior });
+    window.scrollTo({ top: 0, behavior: 'auto' });
   }, [activeTab]);
 
   /**
@@ -1782,9 +1635,9 @@ export default function App() {
   const biometryMissing = activeTab === 'biometry' && !biometryComplete;
   const getMissingRequirement = () => {
     if (!biometryMissing) return null;
-    if (consentFlashPhoto === 0) return 'التقط صورة العين أو أكمل فحص العين الخارجية';
-    if (!hirschbergRecorded) return 'أكمل MRD₁';
-    if (!mrd1Recorded) return 'أكمل MRD₁';
+    if (consentFlashPhoto === 0) return 'أكمل فحص العين الخارجية';
+    if (!hirschbergRecorded) return 'التقط صورة أو حدّد القياس';
+    if (!mrd1Recorded) return 'أكمل قياس MRD₁';
     return null;
   };
 
@@ -1799,6 +1652,10 @@ export default function App() {
             ? !paperOd || !paperOs || !smartOd || !smartOs
               || (consentFlashPhoto !== 0 && (!hirschbergRecorded || !mrd1Recorded))
             : false;
+
+  // Step 3 deliberately stays tappable while incomplete so the examiner gets a
+  // toast naming the missing item instead of a silent disabled dead-click.
+  const nextButtonDisabled = stepNextDisabled && !(activeTab === 'biometry' && !biometryComplete);
 
   const handleWizardBack = () => {
     if (!isClinicalView || activeClinicalIndex <= 0) return;
@@ -1834,6 +1691,10 @@ export default function App() {
       return;
     }
     if (activeTab === 'biometry') {
+      if (!biometryComplete) {
+        notify(getMissingRequirement() ?? 'أكمل فحص العين قبل المتابعة.', 'error');
+        return;
+      }
       navigateToTab('cdss');
       return;
     }
@@ -1849,36 +1710,96 @@ export default function App() {
           ? 'عرض النتيجة'
           : 'حفظ والتالي';
 
+  // Stable setters: inline arrow props re-created every render caused the lazy
+  // OcularBiometryStation subtree to re-render (and occasionally restart camera
+  // effects) on unrelated App state changes.
+  const handleHirschbergMMChange = useCallback((value: number) => {
+    setHirschbergMM(value);
+    setHirschbergRecorded(true);
+  }, []);
+
+  const handleMrd1MMChange = useCallback((value: number) => {
+    setMrd1MM(value);
+    setMrd1Recorded(true);
+  }, []);
+
+  const handleAcuityActiveTestingChange = useCallback((isTesting: boolean) => {
+    setClinicalAcuityRunning(isTesting);
+  }, []);
+
   const gateActive = authGateMode && cloudLoginOpen;
+  const acuityCockpitActive = activeTab === 'acuity' && clinicalAcuityRunning;
 
   // PWA Update Logic (Prompt 4)
   // Tracks whether a waiting service worker needs user action
   const [pwaUpdateReady, setPwaUpdateReady] = useState(false);
   const [waitingRegistration, setWaitingRegistration] = useState<ServiceWorkerRegistration | null>(null);
-  const pwaReloadingRef = useRef(false);
+  /**
+   * True **only** when this app asked the waiting worker to activate
+   * (`SKIP_WAITING`). It gates the `controllerchange` reload so:
+   *   - an explicit / auto update actually swaps the running bundles, and
+   *   - the very first service-worker install (which claims the client) never
+   *     triggers a reload that would interrupt the examiner.
+   */
+  const pwaUpdateRequestedRef = useRef(false);
+  /**
+   * Any deliberate interaction with the app disables the automatic update
+   * reload for the rest of this session. A student who is typing a Child_ID or
+   * tapping an answer must never lose the form to a cache swap.
+   */
+  const userInteractedRef = useRef(false);
 
-  // hasUnsavedDraft tracks whether there's a draft with actual content
-  const hasUnsavedDraft = liveDraftRef.current !== null;
+  /**
+   * The active draft is stored in a mutable ref because it changes on every
+   * clinical field. PWA update guards therefore read the ref at the moment
+   * the decision is made instead of relying on a stale render-time boolean.
+   */
+
+  // Mark the first real interaction with the app.
+  useEffect(() => {
+    const markInteraction = () => { userInteractedRef.current = true; };
+    const opts = { passive: true } as AddEventListenerOptions;
+    window.addEventListener('pointerdown', markInteraction, opts);
+    window.addEventListener('keydown', markInteraction, opts);
+    window.addEventListener('touchstart', markInteraction, opts);
+    return () => {
+      window.removeEventListener('pointerdown', markInteraction);
+      window.removeEventListener('keydown', markInteraction);
+      window.removeEventListener('touchstart', markInteraction);
+    };
+  }, []);
 
   // Effect: Register SW and listen for updatefound (waiting state)
   useEffect(() => {
     if (!navigator.serviceWorker) return;
     navigator.serviceWorker.getRegistration().then((registration) => {
       if (!registration) return;
+
+      const trackWorker = (worker: ServiceWorker | null) => {
+        if (!worker) return;
+        const markInstalled = () => {
+          if (worker.state !== 'installed') return;
+          // The registration reaches `waiting` immediately after the worker
+          // enters `installed`; defer the state read by one task so the pill
+          // never points at a registration whose `waiting` slot is still null.
+          window.setTimeout(() => {
+            if (!registration.waiting) return;
+            setWaitingRegistration(registration);
+            setPwaUpdateReady(true);
+          }, 0);
+        };
+        if (worker.state === 'installed') markInstalled();
+        worker.addEventListener('statechange', markInstalled);
+      };
+
+      // `registration.installing` may already exist before `updatefound` is
+      // observed. Track both paths so a waiting release can never be missed.
+      trackWorker(registration.installing);
       if (registration.waiting) {
         setWaitingRegistration(registration);
         setPwaUpdateReady(true);
       }
-      registration.addEventListener('updatefound', () => {
-        const newWorker = registration.installing;
-        if (!newWorker) return;
-        newWorker.addEventListener('statechange', () => {
-          if (newWorker.state === 'installed') {
-            setWaitingRegistration(registration);
-            setPwaUpdateReady(true);
-          }
-        });
-      });
+      registration.addEventListener('updatefound', () => trackWorker(registration.installing));
     });
   }, []);
 
@@ -1886,8 +1807,11 @@ export default function App() {
   useEffect(() => {
     if (!navigator.serviceWorker) return;
     const handleControllerChange = () => {
-      if (pwaReloadingRef.current) return;
-      // Only reload if we're at idle Step 1 with no draft, or if user explicitly tapped update
+      // Only reload when WE requested the activation. The first-ever install
+      // also fires `controllerchange`; reloading there would interrupt a
+      // student who just opened the app.
+      if (!pwaUpdateRequestedRef.current) return;
+      pwaUpdateRequestedRef.current = false;
       window.location.reload();
     };
     navigator.serviceWorker.addEventListener('controllerchange', handleControllerChange);
@@ -1923,37 +1847,65 @@ export default function App() {
     return () => clearInterval(interval);
   }, [isOnline]);
 
-  // Effect: Auto-reload at idle Step 1 with no active draft
+  /**
+   * Effect: auto-apply the waiting update, but ONLY at a genuinely idle start.
+   *
+   * The exam must never be interrupted by a cache swap, so the automatic path
+   * requires **all** of:
+   *   - the app is still on Step 1,
+   *   - no station has been started,
+   *   - there is no live draft, and
+   *   - the examiner has not touched the UI in this session.
+   *
+   * Otherwise the non-blocking update pill stays on screen and the examiner
+   * decides when to swap the bundles.
+   */
   useEffect(() => {
     if (!pwaUpdateReady || !waitingRegistration || !waitingRegistration.waiting) return;
     if (activeTab !== 'protocol') return;
-    if (hasUnsavedDraft) return;
+    if (hasLiveDraft()) return;
+    if (anyStationStarted) return;
+    if (userInteractedRef.current) return;
     // Small delay to ensure UI settles
     const timer = setTimeout(() => {
-      if (!hasUnsavedDraft && waitingRegistration?.waiting) {
+      // Re-check every guard inside the timer: the examiner may have started
+      // typing during the 1.2 s window.
+      if (!hasLiveDraft() && !anyStationStarted && !userInteractedRef.current && waitingRegistration?.waiting) {
+        pwaUpdateRequestedRef.current = true;
         waitingRegistration.waiting.postMessage({ type: 'SKIP_WAITING' });
-        pwaReloadingRef.current = true;
         setPwaUpdateReady(false);
       }
     }, 1200);
     return () => clearTimeout(timer);
-  }, [pwaUpdateReady, activeTab, hasUnsavedDraft]);
+  }, [pwaUpdateReady, activeTab, anyStationStarted]);
 
   // Handle PWA update pill tap
-  const handlePwaUpdateNow = () => {
+  const handlePwaUpdateNow = async () => {
     if (!waitingRegistration?.waiting) return;
-    // Auto-save draft before update if there is one
-    if (liveDraftRef.current) {
-      saveScreeningDraft(liveDraftRef.current);
+
+    // Persist the PII-free active draft before asking the worker to activate.
+    // A failed write blocks the reload instead of risking data loss. Eye photos
+    // are RAM-only under IRB Option A and are never persisted across reloads.
+    if (hasLiveDraft() && !flushDraft()) {
+      notify('تعذر حفظ المسودة المحلية؛ أُجّل التحديث لحماية بيانات الفحص.', 'error');
+      return;
     }
+
+    // A cache swap is never allowed to interrupt an active examination. The
+    // update remains available as a pill and can be applied after Step 4.
+    if (activeTab !== 'protocol' || anyStationStarted) {
+      notify('حُفظت المسودة. سيبقى التحديث جاهزاً ولن تتغير الواجهة أثناء الفحص.', 'info');
+      return;
+    }
+
+    pwaUpdateRequestedRef.current = true;
     waitingRegistration.waiting.postMessage({ type: 'SKIP_WAITING' });
-    pwaReloadingRef.current = true;
     setPwaUpdateReady(false);
   };
 
   return (
     <div
-      className={`app-shell${gateActive ? ' is-gated' : ''}`}
+      className={`app-shell${gateActive ? ' is-gated' : ''}${acuityCockpitActive ? ' is-clinical-running' : ''}`}
       dir="rtl"
       data-session={sessionActive ? 'active' : 'locked'}
     >
@@ -1961,15 +1913,12 @@ export default function App() {
 
       <header className="topbar">
         <div className="topbar__inner" dir="rtl">
-          <div className="brand">
-            <div className="brand__mark"><Eye size={21} aria-hidden="true" /></div>
-            <div className="brand__copy">
-              <h1 className="brand__title">البصر <span>Al-Basar</span></h1>
-            </div>
+          <div className="topbar__brand">
+            <div className="topbar__mark"><Eye size={18} aria-hidden="true" /></div>
+            <span className="topbar__title">البصر</span>
           </div>
 
-          {/* One canonical 4-step stepper for every screen size — the previous
-              separate strip plus bottom tab bar duplicated the same state. */}
+          {/* 4-step icon progress bar */}
           <nav className="stepper" aria-label="خطوات الفحص">
             {CLINICAL_STEPS.map((step) => {
               const StepIcon = step.icon;
@@ -1982,56 +1931,67 @@ export default function App() {
                   className={`stepper__step${isActive ? ' is-active' : ''}${isDone ? ' is-done' : ''}`}
                   onClick={() => navigateToTab(step.id)}
                   aria-current={isActive ? 'step' : undefined}
-                  aria-label={`${step.num}. ${step.label}${isDone ? ' — مكتملة' : ''}`}
-                  title={`${step.num}. ${step.label}`}
+                  aria-label={`${step.label}${isDone ? ' — مكتملة' : ''}`}
+                  title={step.label}
                 >
                   <span className="stepper__icon" aria-hidden="true">
-                    {isDone && !isActive ? <Check size={14} /> : <StepIcon size={15} />}
+                    {isDone && !isActive ? <Check size={13} /> : <StepIcon size={13} />}
                   </span>
-                  {isActive && (
-                    <span className="stepper__num" aria-hidden="true">{step.num}</span>
-                  )}
                 </button>
               );
             })}
           </nav>
 
           <div className="topbar__actions">
-            {/* 1 · One-tap sync with a pending-record badge */}
+            {/* Compact live sync indicator dot (tap to sync) */}
             <button
               type="button"
               onClick={() => void syncLocalRecordsToCloud(true)}
               className={`icon-action icon-action--sync${isOnline ? '' : ' is-offline'}`}
-              aria-label={pendingSyncCount > 0
-                ? `مزامنة ${pendingSyncCount} سجل معلّق`
-                : 'مزامنة السجلات الآن'}
-              title={pendingSyncCount > 0
-                ? `${pendingSyncCount} سجل بانتظار المزامنة`
-                : 'مزامنة السجلات الآن'}
+              aria-label={
+                pendingSyncCount > 0
+                  ? `مزامنة: ${pendingSyncCount} معلّقة`
+                  : 'الكل مزامن'
+              }
+              title={
+                pendingSyncCount > 0
+                  ? `مزامنة السجلات: ${syncedSyncCount} مزامن و${pendingSyncCount} معلّق`
+                  : 'مزامنة السجلات — الكل مزامن'
+              }
               disabled={!isOnline || isSyncing}
               aria-busy={isSyncing}
             >
-              <RefreshCw size={19} className={isSyncing ? 'spin' : ''} aria-hidden="true" />
-              {pendingSyncCount > 0 && (
-                <span className="icon-action__badge">{pendingSyncCount > 99 ? '99+' : pendingSyncCount}</span>
-              )}
               <span
-                className={`icon-action__status-dot${isOnline ? ' is-online' : ' is-offline'}`}
+                className={`sync-dot${isSyncing ? ' spin' : ''}${isOnline ? ' synced' : ' offline'}`}
                 aria-hidden="true"
               />
+              {pendingSyncCount > 0 && !isSyncing ? (
+                <span className="sync-count">{pendingSyncCount}</span>
+              ) : null}
             </button>
 
-            {/* 2 · Account: initials + lock / sign-out, or sign-in for a guest */}
+            {/* One clean menu icon button */}
+            <button
+              type="button"
+              onClick={() => setAccountMenuOpen((open) => !open)}
+              className={`icon-action icon-action--menu${accountMenuOpen ? ' is-open' : ''}`}
+              aria-label="القائمة والحساب"
+              aria-haspopup="menu"
+              aria-expanded={accountMenuOpen}
+            >
+              <Menu size={18} aria-hidden="true" />
+            </button>
+
             {examinerProfile ? (
               <div className="topbar__account">
                 <button
                   type="button"
                   onClick={() => setAccountMenuOpen((open) => !open)}
                   className={`icon-action icon-action--account${accountMenuOpen ? ' is-open' : ''}`}
-                  aria-label="حساب الفاحص"
+                  aria-label="القائمة والحساب"
                   aria-haspopup="menu"
                   aria-expanded={accountMenuOpen}
-                  title={examinerProfile.fullName || examinerProfile.email || 'حساب الفاحص'}
+                  title={examinerProfile.fullName || examinerProfile.email || 'القائمة'}
                 >
                   <span className="topbar__avatar" aria-hidden="true">{examinerInitials}</span>
                   {biometricBound && (
@@ -2051,6 +2011,33 @@ export default function App() {
                         <span className="account-menu__badge">🔐 دخول بالبصمة مفعّل</span>
                       )}
                     </div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="account-menu__item"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        setAdminPanel(isAdminSession ? 'dashboard' : 'calib');
+                        setAdminOpen(true);
+                      }}
+                    >
+                      {isAdminSession
+                        ? <LayoutDashboard size={17} aria-hidden="true" />
+                        : <Wrench size={17} aria-hidden="true" />}
+                      <span>{isAdminSession ? 'لوحة الإدارة' : 'أدوات الفاحص'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="account-menu__item"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        setPhccOpen(true);
+                      }}
+                    >
+                      <Stethoscope size={17} aria-hidden="true" />
+                      <span>إدخال بيانات المركز الصحي (PHCC)</span>
+                    </button>
                     <button
                       type="button"
                       role="menuitem"
@@ -2078,11 +2065,11 @@ export default function App() {
                         });
                         if (!confirmed) return;
                         setAccountMenuOpen(false);
-                        clearScreeningDraft();
-                        await deleteEyePhoto('__active_draft__').catch(() => {});
+                        clearDraft();
                         setEyePhoto(null);
                         // Reset screening state
                         setChildId('');
+                        setChildName('');
                         setConsentFlashPhoto(1);
                         setGradeLevel(INITIAL_SESSION_CONTEXT.gradeLevel ?? 1);
                         setAgeYears(defaultAgeForGrade(INITIAL_SESSION_CONTEXT.gradeLevel ?? 1));
@@ -2144,21 +2131,6 @@ export default function App() {
               </button>
             )}
 
-            {/* 3 · Role-aware drawer: 📊 الإدارة for an admin, 🧰 الأدوات for an examiner */}
-            <button
-              type="button"
-              onClick={() => {
-                setAdminPanel(isAdminSession ? 'dashboard' : 'calib');
-                setAdminOpen(true);
-              }}
-              className={`icon-action icon-action--admin${isAdminSession ? ' is-admin' : ''}`}
-              aria-label={isAdminSession ? 'لوحة الإدارة' : 'أدوات الفاحص'}
-              title={isAdminSession ? '📊 الإدارة' : '🧰 الأدوات'}
-            >
-              {isAdminSession
-                ? <LayoutDashboard size={19} aria-hidden="true" />
-                : <Wrench size={19} aria-hidden="true" />}
-            </button>
           </div>
         </div>
       </header>
@@ -2180,8 +2152,6 @@ export default function App() {
                   setConsentFlashPhoto={setConsentFlashPhoto}
                   examinerId={examinerId}
                   setExaminerId={setExaminerId}
-                  childName={childName}
-                  setChildName={setChildName}
                   parentalConsent={parentalConsent}
                   setParentalConsent={setParentalConsent}
                   schoolName={schoolName}
@@ -2258,6 +2228,7 @@ export default function App() {
                     setSmartCompletedAt(new Date().toISOString());
                     if (isDigitalFirst) setActiveTab('protocol');
                   }}
+                  onActiveTestingChange={handleAcuityActiveTestingChange}
                                     chartMode={chartMode}
                   onChartModeChange={setChartMode}
                      />
@@ -2266,17 +2237,11 @@ export default function App() {
                    {activeTab === 'biometry' && (
                      <OcularBiometryStation
                   hirschbergMM={hirschbergMM}
-                  setHirschbergMM={(value) => {
-                    setHirschbergMM(value);
-                    setHirschbergRecorded(true);
-                  }}
+                  setHirschbergMM={handleHirschbergMMChange}
                   hirschbergRecorded={hirschbergRecorded}
                   setHirschbergRecorded={setHirschbergRecorded}
                   mrd1MM={mrd1MM}
-                  setMrd1MM={(value) => {
-                    setMrd1MM(value);
-                    setMrd1Recorded(true);
-                  }}
+                  setMrd1MM={handleMrd1MMChange}
                   mrd1Recorded={mrd1Recorded}
                   setMrd1Recorded={setMrd1Recorded}
                   triageOcularFlag={triageOcularFlag}
@@ -2338,46 +2303,73 @@ export default function App() {
                </AppErrorBoundary>
              </div>
 
-            <div className="wizard-actions">
-              <div className="wizard-actions__buttons">
-                <button
-                  type="button"
-                  onClick={handleWizardBack}
-                  disabled={!canGoBack}
-                  className="m3-btn m3-btn--outline"
-                >
-                  <ChevronRight size={17} aria-hidden="true" />
-                  السابق
-                </button>
-                <button
-                  type="button"
-                  onClick={handleWizardNext}
-                  disabled={stepNextDisabled}
-                  className={`m3-btn ${activeTab === 'cdss' ? 'm3-btn--pass' : 'm3-btn--primary'}`}
-                >
-                  {nextLabel}
-                  <ChevronLeft size={17} aria-hidden="true" />
-                </button>
-              </div>
-            </div>
+            {/* ---- Phase 5: mandatory 120 s visual washout — B → C transition card ---- */}
+            {isPaperFirst && paperCompletedAt && !smartCompletedAt && (
+              <section
+                className="m3-card card-pad"
+                role="region"
+                aria-label="فترة الراحة البصرية الإلزامية بين المحطة الورقية والرقمية"
+              >
+                <div className="card-head card-head--tight">
+                  <h2 className="card-head__title">
+                    <Timer size={19} aria-hidden="true" />
+                   راحة بصرية إلزامية · دقيقتان
+                  </h2>
+                  <Suspense fallback={null}>
+                    <WashoutTimer />
+                  </Suspense>
+                </div>
+                <p className="mt-2 text-[12.5px] leading-7 text-[var(--m3-muted)]">
+                  بعد انتهاء المحطة الورقية (6م) قبل الفحص الرقمي (2م): أرِح الطفل بطلب النظر إلى مسافة
+                  بعيدة (~6م) لمدة دقيقتين دون شاشة، لإعادة تطابق التطبّع البصري. يبدأ المؤقت يدوياً ولا
+                  يعيق إدخال البيانات.
+                </p>
+              </section>
+            )}
 
-            <div className="mobile-step-actions" aria-label="التنقل بين خطوات الفحص" style={{ display: activeTab === 'acuity' && smartStartedAt && !smartOd && !smartOs ? 'none' : 'flex' }}>
+            <div className="wizard-actions">
               <button
                 type="button"
                 onClick={handleWizardBack}
                 disabled={!canGoBack}
-                className="m3-btn m3-btn--outline m3-btn--back"
+                className="wizard-back-btn"
+                aria-label="السابق"
+                title="السابق"
               >
-                <ChevronRight size={18} aria-hidden="true" />
-                السابق
+                <ChevronRight size={20} aria-hidden="true" />
               </button>
               <button
                 type="button"
                 onClick={handleWizardNext}
-                disabled={stepNextDisabled}
-                className={`m3-btn ${activeTab === 'cdss' ? 'm3-btn--pass' : 'm3-btn--primary'}`}
+                disabled={nextButtonDisabled}
+                className={`m3-btn wizard-next-btn ${activeTab === 'cdss' ? 'm3-btn--pass' : 'm3-btn--primary'}`}
               >
-                {activeTab === 'cdss' ? 'حفظ والتالي' : nextLabel}
+                {nextLabel}
+                <ChevronLeft size={18} aria-hidden="true" />
+              </button>
+            </div>
+
+            <div
+              className={`mobile-step-actions${acuityCockpitActive ? ' is-hidden-for-acuity' : ''}`}
+              aria-label="التنقل بين خطوات الفحص"
+            >
+              <button
+                type="button"
+                onClick={handleWizardBack}
+                disabled={!canGoBack}
+                className="wizard-back-btn"
+                aria-label="السابق"
+                title="السابق"
+              >
+                <ChevronRight size={20} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={handleWizardNext}
+                disabled={nextButtonDisabled}
+                className={`m3-btn wizard-next-btn ${activeTab === 'cdss' ? 'm3-btn--pass' : 'm3-btn--primary'}`}
+              >
+                {nextLabel}
                 <ChevronLeft size={18} aria-hidden="true" />
               </button>
             </div>
@@ -2457,6 +2449,17 @@ export default function App() {
                   >
                     🛠️ أدوات النظام والمعايرة
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAdminOpen(false);
+                      setPhccOpen(true);
+                    }}
+                    className="w-full text-left"
+                  >
+                    <Stethoscope size={16} aria-hidden="true" />
+                    إدخال بيانات المركز الصحي (PHCC)
+                  </button>
                 </nav>
                 <div className="admin-drawer__content">
                   {adminPanel === 'dashboard' && (
@@ -2474,7 +2477,7 @@ export default function App() {
                     <AppErrorBoundary area="أدوات النظام">
                       <Suspense fallback={<LazyContentFallback label="جارٍ تجهيز أدوات النظام…" />}>
                         <div className="space-y-4">
-                          <CalibrationModule calibration={calibration} onUpdateCalibration={handleUpdateCalibration} />
+                          <CalibrationModule calibration={calibration} onUpdateCalibration={handleUpdateCalibration} isAdmin={isAdminSession} />
                           <div className="m3-card" style={{ padding: '18px' }}>
                             <h3 style={{ margin: '0 0 6px', fontSize: '16px', fontWeight: 800 }}>🎓 تدريب الطلبة الميداني</h3>
                             <p style={{ margin: '0 0 14px', color: 'var(--m3-muted)', fontSize: '12.5px', lineHeight: 1.8 }}>
@@ -2506,6 +2509,7 @@ export default function App() {
                             isOnline={isOnline}
                             isSyncing={isSyncing}
                             cloudUser={cloudUser}
+                            outboxPending={outboxPending}
                             onOpenLogin={openCloudLogin}
                             onSync={() => void syncLocalRecordsToCloud()}
                             onPullLatest={() => void pullLatestFromCloud()}
@@ -2557,12 +2561,23 @@ export default function App() {
                   >
                     📥 سجلاتي وتنزيلها
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAdminOpen(false);
+                      setPhccOpen(true);
+                    }}
+                    className="w-full text-left"
+                  >
+                    <Stethoscope size={16} aria-hidden="true" />
+                    إدخال بيانات المركز الصحي (PHCC)
+                  </button>
                 </nav>
                 <div className="admin-drawer__content">
                   <AppErrorBoundary area="أدوات الفاحص">
                     <Suspense fallback={<LazyContentFallback label="جارٍ تجهيز أدوات الفاحص…" />}>
                       {adminPanel === 'calib' && (
-                        <CalibrationModule calibration={calibration} onUpdateCalibration={handleUpdateCalibration} />
+                        <CalibrationModule calibration={calibration} onUpdateCalibration={handleUpdateCalibration} isAdmin={isAdminSession} />
                       )}
                       {adminPanel === 'records' && (
                         <ExaminerRecordsPanel
@@ -2591,6 +2606,44 @@ export default function App() {
 
       {/* Secondary modals are mounted only when opened so their code is not part
           of the first interaction or the initial network waterfall. */}
+      {phccOpen && (
+        <div className="phcc-overlay fixed inset-0 z-[1000] bg-slate-950/90" onClick={() => setPhccOpen(false)}>
+          <div className="phcc-overlay__inner fixed inset-0 z-[1001] flex flex-col h-full w-full bg-white overflow-hidden" onClick={(e) => e.stopPropagation()}>
+            <div className="phcc-overlay__bar flex items-center justify-between gap-3 px-4 py-3 border-b border-slate-200 bg-white shrink-0">
+              <button
+                type="button"
+                onClick={() => setPhccOpen(false)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                aria-label="إغلاق صفحة المركز الصحي"
+              >
+                <ArrowLeft size={16} aria-hidden="true" />
+                إغلاق
+              </button>
+              <h2 className="text-sm font-black text-slate-900">إدخال بيانات المركز الصحي (PHCC)</h2>
+              <button
+                type="button"
+                onClick={() => void pullLatestFromCloud()}
+                disabled={isSyncing}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+              >
+                <RefreshCw size={14} className={isSyncing ? 'spin' : ''} aria-hidden="true" />
+                تحديث
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto">
+              <AppErrorBoundary area="صفحة المركز الصحي">
+                <Suspense fallback={<LazyContentFallback label="جارٍ تجهيز صفحة المركز الصحي…" />}>
+                  <PHCCVerificationPage
+                    records={records}
+                    onRefresh={pullLatestFromCloud}
+                  />
+                </Suspense>
+              </AppErrorBoundary>
+            </div>
+          </div>
+        </div>
+      )}
+
       {isMethodologyOpen && (
         <AppErrorBoundary area="دليل المنهجية">
           <Suspense fallback={<LazyContentFallback label="جارٍ تجهيز دليل المنهجية…" />}>

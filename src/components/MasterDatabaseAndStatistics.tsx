@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Database,
   Download,
@@ -18,9 +18,12 @@ import {
   X,
   Save,
 } from 'lucide-react';
-import { StudentScreeningRecord } from '../types';
-import { generateSPSS_CSV, calculateDiagnosticMetrics, hasDocumentedReference } from '../utils/acuityMath';
+import type { SpecialistQADuplicateRecord, StudentScreeningRecord, SUSEvaluationRecord } from '../types';
+import { generateSPSS_CSV, generateLinkingMatchingCSV, calculateDiagnosticMetrics, hasDocumentedReference } from '../utils/acuityMath';
+import { academicStatusToCode, generateSUS_Examiner_CSV, generateSpecialistQA_CSV } from '../utils/spssExport';
+import { buildBiostatisticsReport } from '../utils/biostatisticsEngine';
 import { analyzeRecordMerge, createRecordBackup, parseRecordBackup } from '../utils/recordMerge';
+import { loadLocalSusEvaluations } from './NurseSUSScale';
 import { useFeedback } from './FeedbackProvider';
 
 /**
@@ -33,6 +36,28 @@ const V52_REFERENCE_CODES: [string, string][] = [
   ['2', 'غير حاسم'],
   ['8', 'لا ينطبق'],
   ['9', 'غير موثق'],
+];
+
+/**
+ * Protocol v6.4 Visit-2 code sets (AGENTS.md Law 6).
+ */
+const V64_ATTENDANCE_CODES: [string, string][] = [
+  ['0', 'لم يُحال'],
+  ['1', 'حضر'],
+  ['2', 'رفض الحضور'],
+  ['3', 'تعذر الاتصال'],
+  ['4', 'قيد الانتظار'],
+  ['5', 'فقد حقيقي'],
+];
+const V64_TRANSFER_DROPOUT_CODES: [string, string][] = [
+  ['0', 'منتظم'],
+  ['1', 'منقول'],
+  ['2', 'منسحب'],
+];
+const V64_ACADEMIC_STATUS_CODES: [string, string][] = [
+  ['0', 'منتظم'],
+  ['1', 'راسب / مكرر'],
+  ['2', 'منقطع'],
 ];
 
 interface DatabaseProps {
@@ -78,7 +103,7 @@ export const MasterDatabaseAndStatistics: React.FC<DatabaseProps> = ({
     Ref_Target_Strabismus: '9',
     Ref_Target_Ptosis: '9',
     Ref_Target_External_Eye: '9',
-    FollowUp_Attendance_Status: '9',
+    FollowUp_Attendance_Status: '',
     FollowUp_Provider_Type: '0',
     FollowUp_Diagnostic_Done: '0',
     FollowUp_Transfer_Dropout_Flag: '0',
@@ -94,6 +119,7 @@ export const MasterDatabaseAndStatistics: React.FC<DatabaseProps> = ({
   const filtered = records.filter((r) => {
     const matchSearch =
       (r.Child_ID ?? '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (r.Child_Name ?? '').toLowerCase().includes(searchTerm.toLowerCase()) ||
       (r.School_Name ?? '').toLowerCase().includes(searchTerm.toLowerCase()) ||
       (r.Examiner_ID ?? '').toLowerCase().includes(searchTerm.toLowerCase());
     const matchUrgency =
@@ -106,6 +132,48 @@ export const MasterDatabaseAndStatistics: React.FC<DatabaseProps> = ({
   // Calculate live statistical & diagnostic indicators
   const metrics = calculateDiagnosticMetrics(records);
   const pendingSyncCount = records.filter((r) => (r._syncStatus ?? 'pending') === 'pending').length;
+
+  /* ---------------- Phase 4: biostatistics engine inputs ---------------- */
+  const localSus = useMemo(() => loadLocalSusEvaluations(), [records.length]);
+  const [cloudSus, setCloudSus] = useState<SUSEvaluationRecord[]>([]);
+  const [cloudQa, setCloudQa] = useState<SpecialistQADuplicateRecord[]>([]);
+
+  // Optional cloud enrichment: when a cloud session exists, pull the SUS
+  // evaluations and the 10% QA duplicates. Offline-first — failure is silent.
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const ready = typeof window !== 'undefined'
+          && Boolean(localStorage.getItem('albasar_cloud_auth_v1'));
+        if (!ready) return;
+        const { fetchSusEvaluations, fetchSpecialistQaDuplicates } = await import('../utils/supabaseClient');
+        const [sus, qa] = await Promise.allSettled([fetchSusEvaluations(), fetchSpecialistQaDuplicates()]);
+        if (cancelled) return;
+        if (sus.status === 'fulfilled') setCloudSus(sus.value);
+        if (qa.status === 'fulfilled') setCloudQa(qa.value);
+      } catch {
+        // Offline-first: the dashboard simply skips the cloud enrichment.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const mergedSus = useMemo(() => {
+    const byId = new Map<string, SUSEvaluationRecord>();
+    for (const evaluation of cloudSus) byId.set(evaluation.id, evaluation);
+    for (const evaluation of localSus) if (!byId.has(evaluation.id)) byId.set(evaluation.id, evaluation);
+    return Array.from(byId.values());
+  }, [cloudSus, localSus]);
+
+  const report = useMemo(
+    () => buildBiostatisticsReport(records, { susEvaluations: mergedSus, qaDuplicates: cloudQa }),
+    [records, mergedSus, cloudQa],
+  );
+  const pct = (value: number | null) => (value === null ? '—' : `${(value * 100).toFixed(1)}%`);
+  const num2 = (value: number | null) => (value === null ? '—' : value.toFixed(2));
   const syncedCount = records.length - pendingSyncCount;
   const referredCount = records.filter((r) => r.Final_Triage_Referral === 1 || String(r.Final_Triage_Referral) === '1').length;
   const referralRate = metrics.totalN > 0 ? Math.round((referredCount / metrics.totalN) * 100) : 0;
@@ -133,20 +201,57 @@ export const MasterDatabaseAndStatistics: React.FC<DatabaseProps> = ({
   };
   const followUpLabel = (value: number) => FOLLOW_UP_LABELS[value] ?? '—';
 
-  const handleDownloadCSV = () => {
+  const handleDownloadCSV = (includeChildName = false) => {
     if (records.length === 0) {
       notify('لا توجد سجلات لتصديرها بعد.', 'info');
       return;
     }
-    const csvContent = generateSPSS_CSV(records);
+    const csvContent = generateSPSS_CSV(records, { includeChildName });
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
+    const suffix = includeChildName ? '_with_names' : '';
+    link.download = `AlBasar_MasterRecords_${new Date().toISOString().slice(0, 10)}${suffix}.csv`;
     link.href = url;
-    link.download = `AlBasar_MasterRecords_${new Date().toISOString().slice(0, 10)}.csv`;
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    notify('بدأ تنزيل ملف CSV للسجلات.', 'success');
+    notify(`بدأ تنزيل ملف CSV${includeChildName ? ' (مع الأسماء)' : ''}.`, 'success');
+  };
+
+  /** PHCC linking sheet (80 columns incl. Child_Name) — matching only, never analysis. */
+  const handleDownloadLinkingCSV = () => handleDownloadCSV(true);
+
+  /** Phase 4: `albasar_sus_examiner.csv` (12 official variables, UTF-8 BOM). */
+  const handleDownloadSusExaminerCSV = () => {
+    const evaluations = loadLocalSusEvaluations();
+    if (evaluations.length === 0) {
+      notify('لا توجد تقييمات SUS لتصديرها.', 'info');
+      return;
+    }
+    const blob = new Blob([generateSUS_Examiner_CSV(evaluations)], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `albasar_sus_examiner_${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    notify('بدأ تنزيل ملف albasar_sus_examiner.csv (12 متغيراً).', 'success');
+  };
+
+  /** Phase 4: `albasar_specialist_qa.csv` (10% blinded duplicates, 9 columns). */
+  const handleDownloadQaCSV = () => {
+    if (cloudQa.length === 0) {
+      notify('لا توجد فحوص QA مكررة (تُخزَّن في سحابة المشرف).', 'info');
+      return;
+    }
+    const blob = new Blob([generateSpecialistQA_CSV(cloudQa)], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `albasar_specialist_qa_${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    notify('بدأ تنزيل ملف albasar_specialist_qa.csv (9 أعمدة).', 'success');
   };
 
   const handleDownloadBackup = () => {
@@ -207,7 +312,10 @@ export const MasterDatabaseAndStatistics: React.FC<DatabaseProps> = ({
       Ref_Target_Strabismus: (record.Ref_Target_Strabismus ?? 9).toString(),
       Ref_Target_Ptosis: (record.Ref_Target_Ptosis ?? 9).toString(),
       Ref_Target_External_Eye: (record.Ref_Target_External_Eye ?? 9).toString(),
-      FollowUp_Attendance_Status: (record.FollowUp_Attendance_Status ?? 9).toString(),
+      // Protocol v6.4 domains: attendance 0..5, transfer/dropout 0..2, academic 0..2.
+      FollowUp_Attendance_Status: academicStatusToCode(record.FollowUp_Attendance_Status) === null
+        ? ''
+        : String(academicStatusToCode(record.FollowUp_Attendance_Status)),
       FollowUp_Provider_Type: (record.FollowUp_Provider_Type ?? 0).toString(),
       FollowUp_Diagnostic_Done: (record.FollowUp_Diagnostic_Done ?? 0).toString(),
       FollowUp_Transfer_Dropout_Flag: (record.FollowUp_Transfer_Dropout_Flag ?? 0).toString(),
@@ -218,7 +326,9 @@ export const MasterDatabaseAndStatistics: React.FC<DatabaseProps> = ({
       Days_to_Dispensing: record.Days_to_Dispensing === null || record.Days_to_Dispensing === undefined
         ? ''
         : String(record.Days_to_Dispensing),
-      Academic_Status_Note: record.Academic_Status_Note ?? '',
+      Academic_Status_Note: academicStatusToCode(record.Academic_Status_Note) === null
+        ? ''
+        : String(academicStatusToCode(record.Academic_Status_Note)),
     });
   };
 
@@ -247,7 +357,9 @@ export const MasterDatabaseAndStatistics: React.FC<DatabaseProps> = ({
       Ref_Target_Strabismus: Number(v52Form.Ref_Target_Strabismus),
       Ref_Target_Ptosis: Number(v52Form.Ref_Target_Ptosis),
       Ref_Target_External_Eye: Number(v52Form.Ref_Target_External_Eye),
-      FollowUp_Attendance_Status: Number(v52Form.FollowUp_Attendance_Status),
+      FollowUp_Attendance_Status: v52Form.FollowUp_Attendance_Status === ''
+        ? undefined
+        : Number(v52Form.FollowUp_Attendance_Status),
       FollowUp_Provider_Type: Number(v52Form.FollowUp_Provider_Type),
       FollowUp_Diagnostic_Done: Number(v52Form.FollowUp_Diagnostic_Done),
       FollowUp_Transfer_Dropout_Flag: Number(v52Form.FollowUp_Transfer_Dropout_Flag),
@@ -258,7 +370,9 @@ export const MasterDatabaseAndStatistics: React.FC<DatabaseProps> = ({
       Days_to_Dispensing: v52Form.Days_to_Dispensing.trim() === ''
         ? null
         : Number(v52Form.Days_to_Dispensing),
-      Academic_Status_Note: v52Form.Academic_Status_Note.trim(),
+      Academic_Status_Note: v52Form.Academic_Status_Note === ''
+        ? undefined
+        : Number(v52Form.Academic_Status_Note),
     });
     setEditingGoldRecord(null);
     notify('حُفظت نتيجة المرجع وحقول تدقيق الزيارة الثانية مع بيانات مصدرها.', 'success');
@@ -310,11 +424,39 @@ export const MasterDatabaseAndStatistics: React.FC<DatabaseProps> = ({
             </button>
 
             <button
-              onClick={handleDownloadCSV}
+              onClick={() => handleDownloadCSV(false)}
               className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-4 py-2 rounded-xl flex items-center gap-1.5 shadow-sm transition"
+              title="ملف SPSS التحليلي: 79 عموداً بدون أسماء (متوافق مع IRB)"
             >
               <Download className="w-3.5 h-3.5" />
-              تصدير ملف CSV
+              تصدير SPSS (بدون أسماء)
+            </button>
+
+            <button
+              onClick={() => handleDownloadCSV(true)}
+              className="bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-bold px-4 py-2 rounded-xl flex items-center gap-1.5 border border-amber-300 transition"
+              title="كشف مطابقة المركز: 80 عموداً تشمل اسم الطالب (للمطابقة فقط)"
+            >
+              <Download className="w-3.5 h-3.5" />
+              كشف مطابقة المركز (بالأسماء)
+            </button>
+
+            <button
+              onClick={handleDownloadSusExaminerCSV}
+              className="bg-teal-50 hover:bg-teal-100 text-teal-900 text-xs font-bold px-4 py-2 rounded-xl flex items-center gap-1.5 border border-teal-300 transition"
+              title="albasar_sus_examiner.csv — 12 متغيراً رسمياً (UTF-8 BOM)"
+            >
+              <Download className="w-3.5 h-3.5" />
+              SUS الفاحصين (12)
+            </button>
+
+            <button
+              onClick={handleDownloadQaCSV}
+              className="bg-violet-50 hover:bg-violet-100 text-violet-900 text-xs font-bold px-4 py-2 rounded-xl flex items-center gap-1.5 border border-violet-300 transition"
+              title="albasar_specialist_qa.csv — فحص الـ10% المكرر المعمّى (9 أعمدة)"
+            >
+              <Download className="w-3.5 h-3.5" />
+              QA المكرر (9)
             </button>
 
             {onPullLatest && (
@@ -334,6 +476,88 @@ export const MasterDatabaseAndStatistics: React.FC<DatabaseProps> = ({
               <Trash2 className="w-3.5 h-3.5" />
               مسح السجلات
             </button>
+          </div>
+        </div>
+
+        {/* ---- Phase 4: biostatistics engine summary (4 domains + agreement) ---- */}
+        <div className="grid gap-3 mb-6 md:grid-cols-2">
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
+            <h4 className="text-[12px] font-black text-slate-800 mb-2">المجالات التشخيصية الأربعة مقابل المعيار المرجعي</h4>
+            <div className="space-y-2 text-[11px]">
+              {([
+                ['حدة البصر / الانكسار', report.domains.acuity],
+                ['الحول', report.domains.strabismus.auto],
+                ['الإطراق', report.domains.ptosis.auto],
+                ['العين الخارجية', report.domains.externalEye],
+              ] as const).map(([label, domain]) => (
+                <div key={label} className="rounded-lg border border-slate-200 bg-white p-2">
+                  <div className="flex flex-wrap justify-between gap-1 font-bold text-slate-700">
+                    <span>{label}</span>
+                    <span className="font-mono">TP {domain?.table.tp ?? 0} · FP {domain?.table.fp ?? 0} · FN {domain?.table.fn ?? 0} · TN {domain?.table.tn ?? 0}</span>
+                  </div>
+                  <div className="mt-1 grid grid-cols-2 gap-1 text-slate-600 font-mono">
+                    <span>Se {pct(domain?.sensitivity ?? null)} [{pct(domain?.ci?.sensitivity?.[0] ?? null)}–{pct(domain?.ci?.sensitivity?.[1] ?? null)}]</span>
+                    <span>Sp {pct(domain?.specificity ?? null)} [{pct(domain?.ci?.specificity?.[0] ?? null)}–{pct(domain?.ci?.specificity?.[1] ?? null)}]</span>
+                    <span>LR+ {num2(domain?.lrPlus ?? null)}</span>
+                    <span>LR− {num2(domain?.lrMinus ?? null)}</span>
+                  </div>
+                  <div className="mt-1 text-[10px] text-slate-500">
+                    غير حاسم {domain?.indeterminateN ?? 0} · لا ينطبق {domain?.notApplicableN ?? 0} · غير موثق {domain?.notVerifiedN ?? 0}
+                  </div>
+                </div>
+              ))}
+              <div className="rounded-lg border border-slate-200 bg-white p-2 text-[10px] text-slate-600">
+                <div className="font-bold text-slate-700">الطريقة الالتقاط (الحول/الإطراق — Auto-CV مقابل Tap Caliper)</div>
+                <div className="mt-1 font-mono">
+                  رفض التصوير (0): {report.domains.strabismus.refusedN} · فشل الالتقاط (4): {report.domains.strabismus.failedN}
+                </div>
+                <div className="mt-1 font-mono">
+                  Auto-CV (1/2): Se {pct(report.domains.strabismus.auto?.sensitivity ?? null)} / Sp {pct(report.domains.strabismus.auto?.specificity ?? null)} ·
+                  Tap (3): Se {pct(report.domains.strabismus.tap?.sensitivity ?? null)} / Sp {pct(report.domains.strabismus.tap?.specificity ?? null)}
+                </div>
+                <div className="mt-1 font-mono">
+                  رفض (0): {report.domains.ptosis.refusedN} · فشل (4): {report.domains.ptosis.failedN} ·
+                  Auto: Se {pct(report.domains.ptosis.auto?.sensitivity ?? null)} / Tap: Se {pct(report.domains.ptosis.tap?.sensitivity ?? null)}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
+              <h4 className="text-[12px] font-black text-slate-800 mb-2">الاتساق مع المحطة الورقية (حدة صرفة متناظرة)</h4>
+              <div className="grid grid-cols-2 gap-1 text-[11px] text-slate-600 font-mono">
+                <span>الأزواج: {report.agreement.pairedN}</span>
+                <span>κ {num2(report.agreement.kappa)}</span>
+                <span>McNemar p {report.agreement.mcnemar.p === null ? '—' : report.agreement.mcnemar.p.toFixed(3)} ({report.agreement.mcnemar.method === 'exact' ? 'دقيق' : 'Edwards'})</span>
+                <span>ICC(A,1) {num2(report.agreement.icc.icc)} (n={report.agreement.icc.n})</span>
+                <span>Bias {num2(report.agreement.blandAltman.meanBias)}</span>
+                <span>LoA [{num2(report.agreement.blandAltman.loaLower)}, {num2(report.agreement.blandAltman.loaUpper)}]</span>
+                <span>ΔT ميديان {num2(report.agreement.deltaT.median)} ث</span>
+                <span>زمن Smart p90 {num2(report.agreement.smartTotalTime.p90)} ث</span>
+              </div>
+              <p className="mt-2 text-[10px] text-amber-800">{report.agreement.ladderOffsetNote}</p>
+              <p className="mt-1 text-[10px] text-slate-500">
+                ROC AUC على الحدة الأسوأ: {num2(report.acuityParallel.roc.auc)} (SE {num2(report.acuityParallel.roc.se)}) ·
+                تحليل الحدة الصرفة بدون استبعاد غير القابلين: Se {pct(report.acuityParallel.pureExcludingIod.sensitivity)}
+              </p>
+            </div>
+
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
+              <h4 className="text-[12px] font-black text-slate-800 mb-2">مسار الإحالة والزيارة الثانية · SUS · QA</h4>
+              <div className="grid grid-cols-2 gap-1 text-[11px] text-slate-600 font-mono">
+                <span>مُحالون: {report.pathway.referredN}/{report.pathway.screenedN}</span>
+                <span>حضور: {report.pathway.attendedN}</span>
+                <span>فقد حقيقي: {report.pathway.trueLossN}</span>
+                <span>نقل/انقطاع: {report.pathway.transferN}/{report.pathway.dropoutN}</span>
+                <span>صرف حكومي: {report.pathway.dispensedGovN}/{report.pathway.prescribedN}</span>
+                <span>ميديان أيام الصرف: {num2(report.pathway.medianDaysToDispensing)}</span>
+                <span>SUS n={report.sus.n} · Mean {num2(report.sus.mean)} · SD {num2(report.sus.sd)}</span>
+                <span>SUS Median {num2(report.sus.median)} · IQR {num2(report.sus.iqr)}</span>
+                <span>QA مكرر: {report.qa.duplicates}</span>
+                <span>توافق المختصين: {pct(report.qa.agreementRate)} ({report.qa.agreeingN}/{report.qa.duplicates})</span>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -564,7 +788,7 @@ export const MasterDatabaseAndStatistics: React.FC<DatabaseProps> = ({
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="بحث بالكود، المدرسة، أو الفاحص..."
+              placeholder="بحث بالاسم، الكود، المدرسة، أو الفاحص..."
               className="w-full text-xs pr-9 pl-3 py-2 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
           </div>
@@ -604,6 +828,7 @@ export const MasterDatabaseAndStatistics: React.FC<DatabaseProps> = ({
               <thead className="bg-slate-100 text-slate-700 sticky top-0 z-10 border-b border-slate-200">
                 <tr>
                   <th className="py-2.5 px-3 font-bold">كود التلميذ</th>
+                  <th className="py-2.5 px-3 font-bold">اسم الطالب</th>
                   <th className="py-2.5 px-3 font-bold">المزامنة</th>
                   <th className="py-2.5 px-3 font-bold">الفاحص</th>
                   <th className="py-2.5 px-3 font-bold">الموافقة</th>
@@ -622,7 +847,7 @@ export const MasterDatabaseAndStatistics: React.FC<DatabaseProps> = ({
               <tbody className="divide-y divide-slate-100 text-slate-700 font-mono">
                 {filtered.length === 0 ? (
                   <tr>
-                    <td colSpan={14} className="py-8 text-center text-slate-400 font-sans">
+                    <td colSpan={15} className="py-8 text-center text-slate-400 font-sans">
                       لا توجد سجلات مطابقة للبحث حالياً.
                     </td>
                   </tr>
@@ -630,6 +855,7 @@ export const MasterDatabaseAndStatistics: React.FC<DatabaseProps> = ({
                   filtered.map((record) => (
                     <tr key={record.Child_ID} className="hover:bg-blue-50/40 transition">
                       <td className="py-2 px-3 font-bold text-blue-900">{record.Child_ID}</td>
+                      <td className="py-2 px-3 font-sans">{record.Child_Name || '—'}</td>
                       <td className="py-2 px-3">
                         <span
                           className={`px-1.5 py-0.5 rounded text-[10px] font-sans font-bold ${
@@ -758,7 +984,7 @@ export const MasterDatabaseAndStatistics: React.FC<DatabaseProps> = ({
             <div className="mb-4 flex items-start justify-between gap-4 border-b border-slate-200 pb-3">
               <div>
                 <h3 id="gold-standard-title" className="text-base font-bold text-slate-900">تدقيق الزيارة الثانية وتوثيق المرجع التشخيصي</h3>
-                <p className="mt-1 text-xs text-slate-600">المشارك: <span className="font-mono font-bold">{editingGoldRecord.Child_ID}</span>. سجّل حقول الزيارة الثانية بأزرار الاختيار السريع، ثم وثّق المرجع ببيانات البروتوكول المعتمد؛ لا يُفترض معيار تلقائي.</p>
+                <p className="mt-1 text-xs text-slate-600">المشارك: <span className="font-bold">{editingGoldRecord.Child_Name || 'بدون اسم'}</span> <span className="font-mono font-bold">({editingGoldRecord.Child_ID})</span>. سجّل حقول الزيارة الثانية بأزرار الاختيار السريع، ثم وثّق المرجع ببيانات البروتوكول المعتمد؛ لا يُفترض معيار تلقائي.</p>
               </div>
               <button type="button" onClick={() => setEditingGoldRecord(null)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100" aria-label="إغلاق">
                 <X size={18} />
@@ -885,17 +1111,16 @@ export const MasterDatabaseAndStatistics: React.FC<DatabaseProps> = ({
                 </div>
 
                 <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <label className="block text-xs font-bold text-slate-700">حضور المتابعة
+                  <label className="block text-xs font-bold text-slate-700">حضور المتابعة (0–5)
                     <select
                       value={v52Form.FollowUp_Attendance_Status}
                       onChange={(event) => setV52Form((f) => ({ ...f, FollowUp_Attendance_Status: event.target.value }))}
                       className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
                     >
-                      <option value="0">0 · لم يحضر</option>
-                      <option value="1">1 · حضر</option>
-                      <option value="2">2 · غير حاسم</option>
-                      <option value="8">8 · لا ينطبق</option>
-                      <option value="9">9 · غير موثق</option>
+                      <option value="">— غير موثق —</option>
+                      {V64_ATTENDANCE_CODES.map(([value, codeLabel]) => (
+                        <option key={value} value={value}>{value} · {codeLabel}</option>
+                      ))}
                     </select>
                   </label>
                   <label className="block text-xs font-bold text-slate-700">مقدم الخدمة
@@ -910,23 +1135,23 @@ export const MasterDatabaseAndStatistics: React.FC<DatabaseProps> = ({
                       <option value="3">3 · ممرض المدرسة</option>
                     </select>
                   </label>
-                  <label className="block text-xs font-bold text-slate-700">مصدر صرف النظارة
+                  <label className="block text-xs font-bold text-slate-700">مصدر صرف النظارة (0–3)
                     <select
                       value={v52Form.Spectacles_Dispensed_Source}
                       onChange={(event) => setV52Form((f) => ({ ...f, Spectacles_Dispensed_Source: event.target.value }))}
                       className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
                     >
                       <option value="0">0 · لم تُصرف</option>
-                      <option value="1">1 · مركز صحي حكومي</option>
-                      <option value="2">2 · عيادة خاصة</option>
-                      <option value="3">3 · المدرسة</option>
+                      <option value="1">1 · ورشة النظارات الحكومية</option>
+                      <option value="2">2 · قيد التصنيع (الورشة الحكومية)</option>
+                      <option value="3">3 · حساب خاص</option>
                     </select>
                   </label>
-                  <label className="block text-xs font-bold text-slate-700">محاولات الاتصال
+                  <label className="block text-xs font-bold text-slate-700">محاولات الاتصال (0–3)
                     <input
                       type="number"
                       min={0}
-                      max={20}
+                      max={3}
                       inputMode="numeric"
                       value={v52Form.FollowUp_Phone_Attempts}
                       onChange={(event) => setV52Form((f) => ({ ...f, FollowUp_Phone_Attempts: event.target.value }))}
@@ -945,20 +1170,44 @@ export const MasterDatabaseAndStatistics: React.FC<DatabaseProps> = ({
                       className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
                     />
                   </label>
-                  <label className="block text-xs font-bold text-slate-700">ملاحظة الحالة الدراسية
-                    <input
+                  <label className="block text-xs font-bold text-slate-700">الحالة الدراسية (0–2)
+                    <select
                       value={v52Form.Academic_Status_Note}
                       onChange={(event) => setV52Form((f) => ({ ...f, Academic_Status_Note: event.target.value }))}
-                      maxLength={200}
-                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
-                    />
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
+                    >
+                      <option value="">— غير موثق —</option>
+                      {V64_ACADEMIC_STATUS_CODES.map(([value, codeLabel]) => (
+                        <option key={value} value={value}>{value} · {codeLabel}</option>
+                      ))}
+                    </select>
                   </label>
                 </div>
 
                 <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <span className="block text-xs font-bold text-slate-700 mb-1.5">النقل / التسرب (0–2)</span>
+                    <div className="grid grid-cols-3 gap-1" role="group" aria-label="النقل / التسرب">
+                      {V64_TRANSFER_DROPOUT_CODES.map(([value, codeLabel]) => (
+                        <button
+                          key={value}
+                          type="button"
+                          aria-pressed={v52Form.FollowUp_Transfer_Dropout_Flag === value}
+                          onClick={() => setV52Form((f) => ({ ...f, FollowUp_Transfer_Dropout_Flag: value }))}
+                          className={`rounded-lg border px-2 py-2 text-[11px] font-bold transition ${
+                            v52Form.FollowUp_Transfer_Dropout_Flag === value
+                              ? 'border-blue-700 bg-blue-700 text-white'
+                              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                          aria-label={`النقل / التسرب: ${codeLabel}`}
+                        >
+                          {value} · {codeLabel}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                   {([
                     ['FollowUp_Diagnostic_Done', 'الفحص التشخيصي مُنجز'],
-                    ['FollowUp_Transfer_Dropout_Flag', 'نقل / تسرب'],
                     ['Tier2_Cycloplegic_Done', 'فحص سيكولوجيكي'],
                     ['Spectacles_Prescribed', 'وصفت نظارة'],
                   ] as const).map(([field, label]) => (

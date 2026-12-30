@@ -43,6 +43,14 @@ function loadEvaluations(): SUSEvaluationRecord[] {
   }
 }
 
+/**
+ * Shared reader for the statistics dashboard (Phase 4): the SUS summaries and
+ * the `albasar_sus_examiner.csv` export both consume this local store.
+ */
+export function loadLocalSusEvaluations(): SUSEvaluationRecord[] {
+  return loadEvaluations();
+}
+
 export const NurseSUSScale: React.FC = () => {
   const { notify, confirmAction } = useFeedback();
   // Evaluations database state
@@ -112,6 +120,18 @@ export const NurseSUSScale: React.FC = () => {
       return;
     }
     setEvaluations(updated);
+
+    // Phase 3: queue the SUS evaluation for the cloud through the IndexedDB
+    // outbox (idempotent by evaluation id). Cloud sync stays optional — a
+    // failure here never blocks the local workflow.
+    void (async () => {
+      try {
+        const { enqueueSusSync } = await import('../utils/supabaseClient');
+        await enqueueSusSync(newRecord);
+      } catch {
+        // Offline-first: the evaluation remains in localStorage.
+      }
+    })();
 
     notify(`حُفظ التقييم ${newRecord.susScore} من 100 محلياً.`, 'success');
     setNotes('');

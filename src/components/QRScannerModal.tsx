@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Camera, X, Upload, CheckCircle2, AlertCircle, RefreshCw, QrCode } from 'lucide-react';
 import jsQR from 'jsqr';
 import { useFeedback } from './FeedbackProvider';
-import { parseHandoffToken } from '../utils/handoffToken';
+import { HANDOFF_TOKEN_PREFIX, parseHandoffToken } from '../utils/handoffToken';
 
 export interface ScannedStudentData {
   childId?: string;
@@ -99,46 +99,56 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
   };
 
   // Parse QR content flexibly, then validate every field before placing it in the form.
-  const parseQRContent = (text: string): ScannedStudentData => {
+  const parseQRContent = async (text: string): Promise<ScannedStudentData> => {
     const trimmed = text.trim();
     if (trimmed.length > 4096) throw new Error('محتوى QR طويل وغير صالح.');
 
-    // 1. Try parsing JSON
+    // 0. AES-GCM-256 authenticated station hand-off token (never plaintext JSON).
+    if (trimmed.startsWith('ALB64.')) {
+      const handoff = trimmed.startsWith(HANDOFF_TOKEN_PREFIX) ? await parseHandoffToken(trimmed) : null;
+      if (!handoff) {
+        throw new Error('رمز QR المشفّر غير صالح أو منتهي الصلاحية. أعد مسح الرمز من المحطة الأولى.');
+      }
+      return validateQRData({
+        childId: handoff.childId,
+        schoolId: handoff.schoolId || undefined,
+        ageMonths: handoff.ageMonths,
+        ageYears: Math.round(handoff.ageMonths / 12),
+        gender: handoff.gender === 'F' ? 'أنثى' : 'ذكر',
+        chartMode: handoff.chartMode,
+        wearsGlasses: handoff.wearsGlasses,
+      }, trimmed);
+    }
+
+    // 1. Try parsing JSON (legacy/general QR imports; unencrypted handoff tokens rejected)
+    let legacyRejection: Error | null = null;
     try {
       if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
         const obj = JSON.parse(trimmed);
-        // Purified station hand-off token (code + demographics only).
-        const handoff = parseHandoffToken(trimmed);
-        if (handoff) {
+        if (obj && typeof obj === 'object' && ('sig' in obj || 'Child_Name' in obj || 'childName' in obj)) {
+          legacyRejection = new Error('رمز QR غير مشفّر أو يحتوي حقولاً شخصية غير مسموحة.');
+        } else {
           return validateQRData({
-            childId: handoff.childId,
-            schoolId: handoff.schoolId || undefined,
-            ageMonths: handoff.ageMonths,
-            ageYears: Math.round(handoff.ageMonths / 12),
-            gender: handoff.gender === 'F' ? 'أنثى' : 'ذكر',
-            chartMode: handoff.chartMode,
-            wearsGlasses: handoff.wearsGlasses,
+            childId: obj.childId || obj.id || obj.Child_ID || obj.code,
+            schoolName: obj.schoolName || obj.school || obj.School_Name,
+            schoolSector: obj.schoolSector || obj.sector || obj.School_Sector,
+            gradeLevel: obj.gradeLevel || obj.grade || obj.Grade_Level ? Number(obj.gradeLevel || obj.grade || obj.Grade_Level) : undefined,
+            ageYears: obj.ageYears || obj.age || obj.Age_Years ? Number(obj.ageYears || obj.age || obj.Age_Years) : undefined,
+            gender: obj.gender || obj.Gender,
+            parentalConsent: obj.parentalConsent !== undefined ? Number(obj.parentalConsent) : (obj.consent !== undefined ? Number(obj.consent) : undefined),
+            referralPHCC: obj.referralPHCC || obj.phcc || obj.Referral_PHCC,
+            examinerId: obj.examinerId || obj.examiner || obj.Examiner_ID,
+            schoolId: obj.schoolId || obj.school_id || undefined,
+            ageMonths: obj.ageMonths !== undefined ? Number(obj.ageMonths) : undefined,
+            chartMode: obj.chartMode === 'HOTV' ? 'HOTV' : obj.chartMode === 'TUMBLING_E' ? 'TUMBLING_E' : undefined,
+            wearsGlasses: obj.wearsGlasses !== undefined ? Number(obj.wearsGlasses) : undefined,
           }, trimmed);
         }
-        return validateQRData({
-          childId: obj.childId || obj.id || obj.Child_ID || obj.code,
-          schoolName: obj.schoolName || obj.school || obj.School_Name,
-          schoolSector: obj.schoolSector || obj.sector || obj.School_Sector,
-          gradeLevel: obj.gradeLevel || obj.grade || obj.Grade_Level ? Number(obj.gradeLevel || obj.grade || obj.Grade_Level) : undefined,
-          ageYears: obj.ageYears || obj.age || obj.Age_Years ? Number(obj.ageYears || obj.age || obj.Age_Years) : undefined,
-          gender: obj.gender || obj.Gender,
-          parentalConsent: obj.parentalConsent !== undefined ? Number(obj.parentalConsent) : (obj.consent !== undefined ? Number(obj.consent) : undefined),
-          referralPHCC: obj.referralPHCC || obj.phcc || obj.Referral_PHCC,
-          examinerId: obj.examinerId || obj.examiner || obj.Examiner_ID,
-          schoolId: obj.schoolId || obj.school_id || undefined,
-          ageMonths: obj.ageMonths !== undefined ? Number(obj.ageMonths) : undefined,
-          chartMode: obj.chartMode === 'HOTV' ? 'HOTV' : obj.chartMode === 'TUMBLING_E' ? 'TUMBLING_E' : undefined,
-          wearsGlasses: obj.wearsGlasses !== undefined ? Number(obj.wearsGlasses) : undefined,
-        }, trimmed);
       }
     } catch (e) {
       // not JSON
     }
+    if (legacyRejection) throw legacyRejection;
 
     // 2. Try parsing URL query parameters (e.g. https://albasar.iq/card?id=BAB-109&school=...)
     try {
@@ -204,7 +214,7 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
   };
 
   // Scan video frame continuously
-  const scanFrame = useCallback(() => {
+  const scanFrame = useCallback(async () => {
     if (!videoRef.current || !canvasRef.current) return;
     const video = videoRef.current;
     const canvas = canvasRef.current;
@@ -225,7 +235,7 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
         playSuccessBeep();
         let parsed: ScannedStudentData;
         try {
-          parsed = parseQRContent(code.data);
+          parsed = await parseQRContent(code.data);
         } catch (error) {
           stopCamera();
           notify(error instanceof Error ? error.message : 'محتوى رمز QR غير صالح.', 'error');
@@ -322,9 +332,9 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
     if (!file) return;
 
     const reader = new FileReader();
-    reader.onload = (event) => {
+    reader.onload = async (event) => {
       const img = new Image();
-      img.onload = () => {
+      img.onload = async () => {
         const canvas = document.createElement('canvas');
         canvas.width = img.width;
         canvas.height = img.height;
@@ -337,7 +347,7 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
           playSuccessBeep();
           let parsed: ScannedStudentData;
           try {
-            parsed = parseQRContent(code.data);
+            parsed = await parseQRContent(code.data);
           } catch (error) {
             notify(error instanceof Error ? error.message : 'محتوى رمز QR غير صالح.', 'error');
             return;

@@ -51,20 +51,21 @@ export const ExaminerRecordsPanel: React.FC<ExaminerRecordsPanelProps> = ({
     [ownRecords],
   );
 
-  const handleDownload = () => {
+  const handleDownload = (includeChildName = false) => {
     if (ownRecords.length === 0) {
       notify('لا توجد سجلات لتصديرها بعد.', 'info');
       return;
     }
-    const csv = generateSPSS_CSV(ownRecords);
+    const csv = generateSPSS_CSV(ownRecords, { includeChildName });
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
+    const suffix = includeChildName ? '_with_names' : '';
     const link = document.createElement('a');
     link.href = url;
-    link.download = `AlBasar_MyRecords_${new Date().toISOString().slice(0, 10)}.csv`;
+    link.download = `AlBasar_MyRecords_${new Date().toISOString().slice(0, 10)}${suffix}.csv`;
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    notify(`تم تصدير ${ownRecords.length} سجل خاص بك إلى ملف CSV (UTF-8 BOM).`, 'success');
+    notify(`تم تصدير ${ownRecords.length} سجل${includeChildName ? ' (مع الأسماء)' : ''} إلى ملف CSV (UTF-8 BOM).`, 'success');
   };
 
   /**
@@ -138,12 +139,23 @@ export const ExaminerRecordsPanel: React.FC<ExaminerRecordsPanelProps> = ({
           </button>
           <button
             type="button"
-            onClick={handleDownload}
+            onClick={() => handleDownload(false)}
             disabled={ownRecords.length === 0}
             className="inline-flex items-center gap-1.5 rounded-xl bg-blue-700 px-4 py-2 text-xs font-bold text-white hover:bg-blue-800 disabled:opacity-50 transition"
+            title="ملف SPSS التحليلي: 79 عموداً بدون أسماء (متوافق مع IRB)"
           >
             <Download size={14} aria-hidden="true" />
-            تنزيل سجلاتي (CSV / SPSS)
+            تنزيل SPSS (بدون أسماء)
+          </button>
+          <button
+            type="button"
+            onClick={() => handleDownload(true)}
+            disabled={ownRecords.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2 text-xs font-bold text-white hover:bg-amber-700 disabled:opacity-50 transition"
+            title="كشف مطابقة المركز: 80 عموداً تشمل اسم الطالب (للمطابقة فقط)"
+          >
+            <Download size={14} aria-hidden="true" />
+            تنزيل مطابقة (بالأسماء)
           </button>
         </div>
       </div>
@@ -159,6 +171,7 @@ export const ExaminerRecordsPanel: React.FC<ExaminerRecordsPanelProps> = ({
               <thead className="bg-slate-100 text-slate-700 sticky top-0 border-b border-slate-200">
                 <tr>
                   <th className="py-2.5 px-3 font-bold">كود التلميذ</th>
+                  <th className="py-2.5 px-3 font-bold">اسم الطالب</th>
                   <th className="py-2.5 px-3 font-bold">المدرسة</th>
                   <th className="py-2.5 px-3 font-bold">الفاحص</th>
                   <th className="py-2.5 px-3 font-bold">الإحالة</th>
@@ -169,6 +182,7 @@ export const ExaminerRecordsPanel: React.FC<ExaminerRecordsPanelProps> = ({
                 {ownRecords.map((record) => (
                   <tr key={record.Child_ID} className="hover:bg-blue-50/40 transition">
                     <td className="py-2 px-3 font-bold text-blue-900">{record.Child_ID}</td>
+                    <td className="py-2 px-3 font-sans">{record.Child_Name || '—'}</td>
                     <td className="py-2 px-3 font-sans">{record.School_Name || '—'}</td>
                     <td className="py-2 px-3 font-sans">
                       {record.Examiner_Full_Name || record.Examiner_ID || '—'}

@@ -44,5 +44,21 @@ The app stores every screening record locally first (`albasar_master_records_v3`
 
 > **Security note:** Anon RLS policies are removed. Sync requires a logged-in Supabase session. Records remain local first; a signed-out examiner can continue screening offline and sync later after signing in.
 
+### v6.4 local security configuration (never commit secrets)
+
+1. Keep `.env.local` local only: it is listed in `.gitignore` and must never be tracked or uploaded. Copy `.env.example` to `.env.local` if you do not have one yet.
+2. Generate the salted supervisor PIN hash:
+   ```sh
+   node scripts/hash-supervisor-pin.mjs "choose-a-strong-pin"
+   ```
+   Paste the printed `VITE_SUPERVISOR_PIN_HASH=sha256:...` line into `.env.local`. The plaintext PIN is never stored in source code. A signed-in account whose server-trusted role is `admin` can also unlock the calibration panel without the PIN.
+3. Generate the AES-GCM-256 station handoff QR secret:
+   ```sh
+   node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+   ```
+   Add it to `.env.local` as `VITE_HANDOFF_TOKEN_SECRET=...`. If it is missing in a build, the v6.4 offline fallback keeps QR generation working for fieldwork and warns in development.
+4. For GitHub Actions builds, add both values under **Repository Settings → Secrets and variables → Actions → New repository secret** as `VITE_SUPERVISOR_PIN_HASH` and `VITE_HANDOFF_TOKEN_SECRET`. Expose them to the build step through the workflow `env:` block (for example `VITE_SUPERVISOR_PIN_HASH: ${{ secrets.VITE_SUPERVISOR_PIN_HASH }}`); Vite embeds `VITE_*` values at build time. Never put them in workflow YAML as plaintext or commit `.env.local`.
+5. Rebuild after changing either value (`npm run build`). Restart the local dev server when changing `.env.local`.
+
 
 Thresholds and categories shown in the app are model settings. Confirm the screening protocol, age-specific optotypes, referral rules, consent process, and reference-standard workflow with the study's responsible clinical and ethics teams before field use.

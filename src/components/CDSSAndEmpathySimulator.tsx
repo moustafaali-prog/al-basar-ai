@@ -6,6 +6,7 @@ import {
   ClipboardList,
   Download,
   Eye,
+  Share2,
   ShieldCheck,
 } from 'lucide-react';
 import {
@@ -15,6 +16,8 @@ import {
   snellenToLogmar,
   worseEyeLogMAR,
 } from '../utils/acuityMath';
+import { computeBlurCardTier } from '../utils/clinicalDecision';
+import { URGENT_REVIEW_WORDING_AR } from '../constants/protocolV64';
 import { WHOPreScreenDraft } from '../types';
 
 interface CDSSProps {
@@ -74,7 +77,7 @@ const NURSING_INSTRUCTIONS: Record<VerdictTone, string[]> = {
     'سجّل موعد المراجعة في متابعة السجل.',
   ],
   urgent: [
-    'أبلغ ولي الأمر أن الحالة أُعطيت أولوية عاجلة (48 ساعة — مقترح محلي) لمراجعة طبيب العيون.',
+    `أبلغ ولي الأمر أن الحالة أُعطيت ${URGENT_REVIEW_WORDING_AR} لمراجعة طبيب العيون.`,
     'تأكد من وجود مرافق ووسيلة نقل مناسبة.',
     'سلّم بطاقة ولي الأمر ورقم المركز الصحي أو المستشفى.',
     'أبلغ مشرف الصحة المدرسية بالحالة قبل نهاية اليوم.',
@@ -92,17 +95,17 @@ const VERDICT_COPY: Record<VerdictTone, { title: string; subtitle: string; icon:
     icon: CheckCircle2,
   },
   warn: {
-    title: 'يحتاج مراجعة',
-    subtitle: 'مراجعة مركز الصحة الأولية خلال أسبوعين',
+    title: 'مراجعة المركز الصحي',
+    subtitle: 'مراجعة خلال أسبوعين',
     icon: AlertTriangle,
   },
   urgent: {
-    title: 'أولوية عاجلة',
-    subtitle: 'أولوية عاجلة (48 ساعة — مقترح محلي) لمراجعة طبيب العيون',
+    title: 'إحالة عاجلة — مقترح محلي',
+    subtitle: 'أولوية مراجعة عاجلة',
     icon: AlertOctagon,
   },
   pending: {
-    title: 'النتيجة غير مكتملة',
+    title: 'غير مكتمل',
     subtitle: 'أكمل خطوات الفحص لعرض التوصية',
     icon: AlertTriangle,
   },
@@ -112,7 +115,7 @@ const VERDICT_COPY: Record<VerdictTone, { title: string; subtitle: string; icon:
 const VERDICT_TIMEFRAME: Record<VerdictTone, string> = {
   pass: 'فحص أولي سليم — لا توجد إحالة مطلوبة',
   warn: 'مراجعة خلال أسبوعين',
-  urgent: 'أولوية عاجلة (48 ساعة — مقترح محلي)',
+  urgent: URGENT_REVIEW_WORDING_AR,
   pending: 'النتيجة غير مكتملة بعد',
 };
 
@@ -326,6 +329,29 @@ export const CDSSAndEmpathySimulator: React.FC<CDSSProps> = ({
     link.click();
   };
 
+  /** Web Share API with a PNG file; any failure (desktop, old WebView) downloads instead. */
+  const shareParentalCard = async () => {
+    const canvas = blackboardCanvasRef.current;
+    if (!canvas) return;
+    const fileName = `AlBasar_ReferralCard_${childId}.png`;
+    try {
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+      if (!blob) throw new Error('canvas-to-blob-failed');
+      const file = new File([blob], fileName, { type: 'image/png' });
+      if (navigator.canShare?.({ files: [file] })) {
+        await navigator.share({
+          files: [file],
+          title: 'بطاقة ولي الأمر — البصر',
+          text: `بطاقة ${recordCode}`,
+        });
+        return;
+      }
+      throw new Error('web-share-unsupported');
+    } catch {
+      downloadParentalCard();
+    }
+  };
+
   const recordCode = childId.trim() || 'BAB-###';
   const canCommit = Boolean(paperOd && paperOs && isSmartAcuityComplete && biometrySatisfied);
   const missingRequirements = [
@@ -335,8 +361,27 @@ export const CDSSAndEmpathySimulator: React.FC<CDSSProps> = ({
   ].filter(Boolean);
 
   const worseSmart = worseEyeLogMAR(odLog, osLog);
-  const blurTier = worseSmart === null ? 1 : worseSmart >= 0.30 ? 3 : worseSmart >= 0.20 ? 2 : 1;
-  const blurTierLabel = blurTier === 3 ? 'ضباب شديد' : blurTier === 2 ? 'ضباب متوسط' : 'ضباب خفيف';
+  const smartUntestable = [smartOd, smartOs].some((label) => snellenToLogmar(label) === UNTTESTABLE_LOGMAR);
+  const smartIod = isValidLogmar(odLog) && isValidLogmar(osLog) ? Math.abs(odLog - osLog) : null;
+  // Protocol v6.4 blur-card tiers 0–3 (shared engine with the record commit).
+  const blurTier = computeBlurCardTier({
+    worstLogmar: worseSmart,
+    iod: smartIod,
+    untestable: smartUntestable,
+    externalEyeFindings,
+    diabetes: whoPreScreen.diabetes === 'YES',
+    eyePainOrSevereItch: whoPreScreen.eyePainOrSevereItch === 'YES',
+    hirschbergMM: consentFlashPhoto === 0 ? null : hirschbergMM,
+    mrd1MM: consentFlashPhoto === 0 ? null : mrd1MM,
+    asthenopiaScore,
+  });
+  const blurTierLabel = blurTier === 3
+    ? 'ضباب شديد / علامة حمراء'
+    : blurTier === 2
+      ? 'ضباب متوسط'
+      : blurTier === 1
+        ? 'ضباب خفيف'
+        : 'بدون ضباب';
 
   const verdictLabel = decision.referralCode === 1
     ? 'إحالة · REFER'
@@ -362,7 +407,7 @@ export const CDSSAndEmpathySimulator: React.FC<CDSSProps> = ({
             <div><small>OD</small><strong>{activeOd}</strong></div>
             <div><small>OS</small><strong>{activeOs}</strong></div>
             <span className={`result-hero__tier is-tier-${blurTier}`} title={blurTierLabel}>
-              Blur Tier {blurTier}
+              المستوى {blurTier}
             </span>
           </div>
 
@@ -391,15 +436,28 @@ export const CDSSAndEmpathySimulator: React.FC<CDSSProps> = ({
         <div className="result-board">
           <div className="result-board__head">
             <span><Eye size={17} aria-hidden="true" /> بطاقة السبورة</span>
-            <button
-              type="button"
-              onClick={downloadParentalCard}
-              className="icon-action icon-action--sm"
-              aria-label="تحميل بطاقة السبورة للأم"
-              title="تحميل البطاقة"
-            >
-              <Download size={18} aria-hidden="true" />
-            </button>
+            <div className="result-board__actions">
+              <button
+                type="button"
+                onClick={downloadParentalCard}
+                className="board-action"
+                aria-label="حفظ البطاقة"
+                title="حفظ البطاقة"
+              >
+                <Download size={17} aria-hidden="true" />
+                <span>حفظ البطاقة</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { void shareParentalCard(); }}
+                className="board-action is-primary"
+                aria-label="مشاركة البطاقة"
+                title="مشاركة"
+              >
+                <Share2 size={17} aria-hidden="true" />
+                <span>مشاركة</span>
+              </button>
+            </div>
           </div>
           <div className="blackboard-frame">
             <canvas
@@ -417,12 +475,12 @@ export const CDSSAndEmpathySimulator: React.FC<CDSSProps> = ({
         <summary>
           <span className="flex items-center gap-2">
             <ClipboardList size={17} aria-hidden="true" />
-            إرشادات التمريض
+            إرشادات مختصرة
           </span>
         </summary>
         <div className="details-body">
           <ul>
-            {NURSING_INSTRUCTIONS[tone].map((line) => (
+            {NURSING_INSTRUCTIONS[tone].slice(0, 3).map((line) => (
               <li key={line}>{line}</li>
             ))}
           </ul>

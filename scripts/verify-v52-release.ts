@@ -75,7 +75,7 @@ assert(buildPass, 'Production build passed');
 
 // Check dist files exist (after build)
 const distDir = join(PROJECT_ROOT, 'dist');
-const distFilesToCheck = ['index.html', 'manifest.json', 'sw.js'];
+const distFilesToCheck = ['index.html', 'manifest.json', 'manifest.webmanifest', 'sw.js'];
 for (const file of distFilesToCheck) {
   const filePath = join(distDir, file);
   const exists = existsSync(filePath);
@@ -91,12 +91,15 @@ if (existsSync(distScreenshots)) {
   console.log(`✓ dist/screenshots has ${files.length} files`);
 }
 
-// Check sw.js has v36 cache
+// Check sw.js has the v6.4 cache name
 if (existsSync(join(distDir, 'sw.js'))) {
   const swContent = readFileSync(join(distDir, 'sw.js'), 'utf-8');
-  const hasV36 = swContent.includes("v36");
-  results.push({ name: 'SW cache v36', pass: hasV36 });
-  assert(hasV36, 'SW cache is v36');
+  const hasV64Cache = swContent.includes('albasar-v64');
+  results.push({ name: 'SW cache albasar-v64', pass: hasV64Cache });
+  assert(hasV64Cache, 'SW cache is albasar-v64');
+  const hasCrossOriginPassThrough = swContent.includes('url.origin !== self.location.origin');
+  results.push({ name: 'SW cross-origin pass-through', pass: hasCrossOriginPassThrough });
+  assert(hasCrossOriginPassThrough, 'SW lets cross-origin (Supabase) requests pass through without caching');
 }
 
 // Check public/sw.js has SKIP_WAITING message listener
@@ -121,6 +124,7 @@ if (!unitPass) {
 } else {
   console.log(unitResult.stdout);
 }
+assert(unitPass, 'Unit proposition tests passed');
 
 // ===========================================
 // PHASE 3: Additional verifications

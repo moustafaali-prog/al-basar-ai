@@ -27,9 +27,9 @@ export interface ExaminerProfile {
   rememberMe: boolean;
   /**
    * Server-trusted role mirrored from the Supabase JWT `app_metadata`.
-   * The client never decides this — it only caches what the server granted.
+   * The client never decides this - it only caches what the server granted.
    */
-  role: 'admin' | 'examiner';
+  role: 'admin' | 'examiner' | 'phcc_verifier';
   savedAt: string;
 }
 
@@ -93,7 +93,7 @@ export const loadExaminerProfile = (): ExaminerProfile | null => {
         : getOrCreateDeviceId(),
       userId: typeof parsed.userId === 'string' ? parsed.userId.trim() : '',
       rememberMe: parsed.rememberMe !== false,
-      role: parsed.role === 'admin' ? 'admin' : 'examiner',
+      role: parsed.role === 'admin' || parsed.role === 'phcc_verifier' ? parsed.role : 'examiner',
       savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : '',
     };
   } catch {
@@ -109,7 +109,7 @@ export const saveExaminerProfile = (
     deviceId?: string;
     userId?: string;
     rememberMe?: boolean;
-    role?: 'admin' | 'examiner';
+    role?: 'admin' | 'examiner' | 'phcc_verifier';
   },
 ): ExaminerProfile => {
   const previous = loadExaminerProfile();

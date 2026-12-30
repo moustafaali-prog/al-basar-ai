@@ -1,15 +1,18 @@
 /*
- * Al-Basar AI – offline-first application shell.
- * The service worker precaches the built HTML, its hashed JS/CSS bundles,
- * the web manifest and the install icons. Runtime fetches are then served
- * cache-first, so school screening continues with no network at all.
+ * Al-Basar AI (v6.4) – offline-first application shell.
  *
- * IMPORTANT: Same-origin static assets only – NEVER cache cross-origin
- * or Supabase API requests. These are served cache-first from the precache
- * only when the user explicitly accepts the update via the update pill.
+ * The service worker precaches the built HTML, its hashed JS/CSS bundles,
+ * the Vite build manifest, local fonts, web manifest and install icons.
+ * Same-origin runtime fetches are served cache-first, so school screening
+ * continues with no network at all.
+ *
+ * Cross-origin requests (for example *.supabase.co cloud sync) are NEVER
+ * intercepted or cached here: returning without respondWith() lets the
+ * browser send them straight to the network (pass-through / network-only).
+ * Local examination data therefore never depends on third-party responses.
  */
-const CACHE_PREFIX = 'albasar-app-shell-';
-const CACHE_NAME = `${CACHE_PREFIX}v36`;
+const CACHE_PREFIX = 'albasar-';
+const CACHE_NAME = 'albasar-v64';
 
 const OPTIONAL_APP_SHELL_FILES = [
   './manifest.webmanifest',
@@ -38,40 +41,44 @@ self.addEventListener('install', (event) => {
       .map((match) => new URL(match[1], self.location.href).href)
       .filter((url) => new URL(url).origin === self.location.origin);
 
-    const optionalFiles = OPTIONAL_APP_SHELL_FILES.map((path) => new URL(path, self.location.href).href);
+    const optionalFiles = OPTIONAL_APP_SHELL_FILES
+      .map((path) => new URL(path, self.location.href).href)
+      .filter((url) => new URL(url).origin === self.location.origin);
 
     // Lazy-loaded stations are not referenced by index.html, so read the Vite
-    // build manifest and cache every emitted chunk/CSS file as well. This keeps
-    // the complete four-step workflow available offline after the first visit.
+    // build manifest and cache every emitted chunk, stylesheet, font and asset.
     const manifestAssets = new Set();
+    const manifestUrl = new URL('./manifest.json', self.location.href).href;
     try {
-      const manifestResponse = await fetch(
-        new URL('./manifest.json', self.location.href).href,
-        { cache: 'reload' },
-      );
+      const manifestResponse = await fetch(manifestUrl, { cache: 'reload' });
       if (manifestResponse.ok) {
+        const manifestCopy = manifestResponse.clone();
         const manifest = await manifestResponse.json();
+        await cache.put(manifestUrl, manifestCopy);
         Object.values(manifest).forEach((entry) => {
           const files = [entry.file, ...(entry.css || []), ...(entry.assets || [])];
           files.forEach((file) => {
-            if (file) manifestAssets.add(new URL(file, self.location.href).href);
+            if (!file) return;
+            const assetUrl = new URL(file, self.location.href);
+            if (assetUrl.origin === self.location.origin) manifestAssets.add(assetUrl.href);
           });
         });
       }
     } catch {
-      // The runtime cache still covers any chunk the examiner has already used.
+      // The runtime cache still covers any local chunk the examiner has used.
     }
 
-    await Promise.all([...assets, ...optionalFiles, ...manifestAssets].map(async (url) => {
+    const localAssets = new Set([...assets, ...optionalFiles, ...manifestAssets]);
+    await Promise.all([...localAssets].map(async (url) => {
       try {
         const assetResponse = await fetch(url, { cache: 'reload' });
         if (assetResponse.ok) await cache.put(url, assetResponse);
       } catch {
-        // An optional icon/manifest asset never blocks the offline shell.
+        // An optional icon/manifest/font asset never blocks the offline shell.
       }
     }));
 
-    // Do NOT auto-skipWaiting – wait for explicit SKIP_WAITING message from page
+    // Do NOT auto-skipWaiting – wait for explicit SKIP_WAITING message from page.
   })());
 });
 
@@ -87,11 +94,13 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const request = event.request;
-  if (request.method !== 'GET') return;
+  const url = new URL(request.url);
 
-  // Keep all application traffic same-origin only; Supabase API and external
-  // requests are never cached.
-  if (new URL(request.url).origin !== self.location.origin) return;
+  // Cross-origin (Supabase *.supabase.co, etc.): network-only pass-through.
+  // No respondWith() and no Cache Storage writes.
+  if (url.origin !== self.location.origin) return;
+
+  if (request.method !== 'GET') return;
 
   if (request.mode === 'navigate') {
     event.respondWith((async () => {
@@ -106,7 +115,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  if (/\.(?:js|css|svg|png|webmanifest)$/.test(new URL(request.url).pathname)) {
+  if (/\.(?:js|css|svg|png|woff2|woff|ttf|webmanifest|json)$/.test(url.pathname)) {
     event.respondWith((async () => {
       // `ignoreVary` keeps cached module scripts usable even when the browser
       // adds different fetch headers for a reload.

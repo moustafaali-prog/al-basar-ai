@@ -46,8 +46,8 @@ interface OutcomeOption {
 const OUTCOME_OPTIONS: OutcomeOption[] = [
   {
     value: 'MODEL_PRIORITY',
-    label: 'أولوية عاجلة (48 ساعة — مقترح محلي)',
-    shortLabel: 'أولوية عاجلة (48 ساعة)',
+    label: 'أولوية مراجعة عاجلة بأقرب وقت ممكن (مقترح محلي)',
+    shortLabel: 'أولوية مراجعة عاجلة',
     tone: 'urgent',
   },
   {
@@ -91,8 +91,12 @@ const classifyPracticeCase = (practiceCase: DecisionPracticeCase) =>
 
 const formatFinding = (finding: string): string => {
   const labels: Record<string, string> = {
+    EXT_EYELID_CRUST_PUS: 'قشور أو إفرازات قيحية على الجفن',
+    EXT_WATERY_DISCHARGE: 'إفرازات دمعية مائية مستمرة',
+    EXT_CONJUNCTIVAL_REDNESS: 'احمرار ملتحمة',
+    EXT_CORNEAL_HAZINESS: 'عتامة أو تندب القرنية',
+    // Legacy pre-v6.4 finding codes remain readable in training cases.
     LEUKOCORIA: 'انعكاس حدقي أبيض أو غير طبيعي',
-    CORNEAL_HAZINESS: 'عتامة أو تندب القرنية',
     SCLERAL_REDNESS: 'احمرار ملتحمة حاد أو إفرازات قيحية',
     ANISOCORIA: 'تفاوت واضح في حجم الحدقتين',
     EYE_MISALIGNMENT: 'انحراف أو حول ظاهر بالعين المجردة',

@@ -18,6 +18,8 @@ interface CloudSettingsPanelProps {
   isOnline: boolean;
   isSyncing: boolean;
   cloudUser: CloudAuthUser | null;
+  /** Offline outbox entries still waiting in IndexedDB (`albasar_sync_outbox_db`). */
+  outboxPending?: number;
   onOpenLogin: () => void;
   onSync: () => void;
   onPullLatest: () => void;
@@ -32,6 +34,7 @@ export const CloudSettingsPanel: React.FC<CloudSettingsPanelProps> = ({
   isOnline,
   isSyncing,
   cloudUser,
+  outboxPending = 0,
   onOpenLogin,
   onSync,
   onPullLatest,
@@ -79,6 +82,9 @@ export const CloudSettingsPanel: React.FC<CloudSettingsPanelProps> = ({
           {cloudUser
             ? `متصل بـ Supabase — ${cloudUser.fullName || cloudUser.email || 'حساب فاحص'}`
             : 'غير مسجل الدخول — المزامنة تتطلب حساباً موثقاً، وتبقى السجلات محفوظة محلياً.'}
+          {' · '}
+          {isOnline ? 'متصل' : 'دون إنترنت'}
+          {outboxPending > 0 ? ` · ${outboxPending} سجل قيد الانتظار` : ''}
         </span>
       </div>
 

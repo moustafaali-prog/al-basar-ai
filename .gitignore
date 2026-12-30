@@ -8,3 +8,8 @@ coverage/
 !.env.example
 tmp-*
 .env.local
+*.zip
+/guide.html
+albasar_v64_opencode_setup/
+scripts/.*
+!scripts/.unit-probe.ts

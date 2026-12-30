@@ -20,7 +20,8 @@ import { QRScannerModal } from './QRScannerModal';
 import { createSignedPhotoUrl, getSupabaseClient, upsertScreeningRecord } from '../utils/supabaseClient';
 
 import type { StudentScreeningRecord } from '../types';
-import { generateSPSS_CSV } from '../utils/acuityMath';
+import { generateSPSS_CSV, generateLinkingMatchingCSV } from '../utils/acuityMath';
+import { academicStatusToCode } from '../utils/spssExport';
 import { useFeedback } from './FeedbackProvider';
 
 interface AdminDashboardProps {
@@ -37,10 +38,11 @@ type PhotoMap = Record<string, string | null>;
 const URGENCY_LABELS: Record<string, string> = {
   MODEL_NO_FLAG: 'لا توجد إشارة',
   MODEL_REVIEW: 'مراجعة البروتوكول',
-  MODEL_PRIORITY: 'أولوية أعلى',
+  MODEL_PRIORITY: 'أولوية مراجعة عاجلة',
   ROUTINE: 'متابعة روتينية',
   PHCC_2WEEKS: 'خلال أسبوعين',
-  URGENT_48H: 'أولوية عاجلة (48 ساعة — مقترح محلي)',
+  // Legacy pre-v6.4 records only — the 48-hour promise wording is retired.
+  URGENT_48H: 'أولوية عاجلة (سجل قديم)',
 };
 
 /** Referral urgency that counts as "urgent" for the KPI strip. */
@@ -58,6 +60,28 @@ const REFERENCE_CODES: [string, string][] = [
   ['2', 'غير حاسم'],
   ['8', 'لا ينطبق'],
   ['9', 'غير موثق'],
+];
+
+/**
+ * Protocol v6.4 Visit-2 code sets (AGENTS.md Law 6).
+ */
+const V64_ATTENDANCE_CODES: [string, string][] = [
+  ['0', 'لم يُحال'],
+  ['1', 'حضر'],
+  ['2', 'رفض الحضور'],
+  ['3', 'تعذر الاتصال'],
+  ['4', 'قيد الانتظار'],
+  ['5', 'فقد حقيقي'],
+];
+const V64_TRANSFER_DROPOUT_CODES: [string, string][] = [
+  ['0', 'منتظم'],
+  ['1', 'منقول'],
+  ['2', 'منسحب'],
+];
+const V64_ACADEMIC_STATUS_CODES: [string, string][] = [
+  ['0', 'منتظم'],
+  ['1', 'راسب / مكرر'],
+  ['2', 'منقطع'],
 ];
 
 /**
@@ -103,7 +127,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     Ref_Target_Ptosis: '9',
     Ref_Target_External_Eye: '9',
     // --- Protocol v5.2 granular Visit-2 follow-up ---
-    FollowUp_Attendance_Status: '9',
+    FollowUp_Attendance_Status: '',
     FollowUp_Provider_Type: '0',
     FollowUp_Diagnostic_Done: '0',
     FollowUp_Transfer_Dropout_Flag: '0',
@@ -137,6 +161,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         const matchSearch =
           !needle ||
           (r.Child_ID ?? '').toLowerCase().includes(needle) ||
+          (r.Child_Name ?? '').toLowerCase().includes(needle) ||
           (r.School_Name ?? '').toLowerCase().includes(needle) ||
           (r.Examiner_ID ?? '').toLowerCase().includes(needle) ||
           (r.Examiner_Full_Name ?? '').toLowerCase().includes(needle);
@@ -162,7 +187,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const goldFiltered = useMemo(() => {
     const needle = goldSearch.trim().toLowerCase();
     return records.filter((r) => {
-      const matchSearch = !needle || (r.Child_ID ?? '').toLowerCase().includes(needle);
+      const matchSearch = !needle ||
+        (r.Child_ID ?? '').toLowerCase().includes(needle) ||
+        (r.Child_Name ?? '').toLowerCase().includes(needle);
       const matchSchool = goldSchoolFilter === 'ALL' || (r.School_Name ?? '') === goldSchoolFilter;
       const pending = r.Gold_Standard_Confirmed === undefined || r.Gold_Standard_Confirmed === null || r.Gold_Standard_Confirmed === 99;
       const matchPending = !goldPendingOnly || pending;
@@ -210,12 +237,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     return photoUrls[value] ?? null;
   };
 
-  const handleExport = (subset: StudentScreeningRecord[], label: string) => {
+  const handleExport = (subset: StudentScreeningRecord[], label: string, includeChildName = false) => {
     if (subset.length === 0) {
       notify('لا توجد سجلات لتصديرها.', 'info');
       return;
     }
-    const csv = generateSPSS_CSV(subset);
+    const csv = generateSPSS_CSV(subset, { includeChildName });
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -224,6 +251,61 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     notify(`تم تصدير ${subset.length} سجل إلى ملف CSV (UTF-8 BOM).`, 'success');
+  };
+
+  /**
+   * PHCC linking sheet: identical 79 protocol columns plus `Child_Name`
+   * (80 columns). For blinded clinic/school matching only — never for the
+   * SPSS analysis pipeline.
+   */
+  const handleExportLinking = (subset: StudentScreeningRecord[]) => {
+    handleExport(subset, 'PHCC_Linking', true);
+  };
+
+  /** Phase 4: `albasar_sus_examiner.csv` (12 official variables, UTF-8 BOM). */
+  const handleExportSusExaminer = async () => {
+    try {
+      const { generateSUS_Examiner_CSV } = await import('../utils/spssExport');
+      const { loadLocalSusEvaluations } = await import('./NurseSUSScale');
+      const evaluations = loadLocalSusEvaluations();
+      if (evaluations.length === 0) {
+        notify('لا توجد تقييمات SUS لتصديرها.', 'info');
+        return;
+      }
+      const blob = new Blob([generateSUS_Examiner_CSV(evaluations)], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `albasar_sus_examiner_${new Date().toISOString().slice(0, 10)}.csv`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      notify('بدأ تنزيل albasar_sus_examiner.csv (12 متغيراً).', 'success');
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'تعذر تصدير SUS.', 'error');
+    }
+  };
+
+  /** Phase 4: `albasar_specialist_qa.csv` (10% blinded duplicates, 9 columns). */
+  const handleExportQa = async () => {
+    try {
+      const { generateSpecialistQA_CSV } = await import('../utils/spssExport');
+      const { fetchSpecialistQaDuplicates } = await import('../utils/supabaseClient');
+      const duplicates = await fetchSpecialistQaDuplicates();
+      if (duplicates.length === 0) {
+        notify('لا توجد فحوص QA مكررة.', 'info');
+        return;
+      }
+      const blob = new Blob([generateSpecialistQA_CSV(duplicates)], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `albasar_specialist_qa_${new Date().toISOString().slice(0, 10)}.csv`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      notify('بدأ تنزيل albasar_specialist_qa.csv (9 أعمدة).', 'success');
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'تعذر تصدير QA.', 'error');
+    }
   };
 
   const handleSelectGoldRecord = (record: StudentScreeningRecord) => {
@@ -242,7 +324,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       Ref_Target_Strabismus: (record.Ref_Target_Strabismus ?? 9).toString(),
       Ref_Target_Ptosis: (record.Ref_Target_Ptosis ?? 9).toString(),
       Ref_Target_External_Eye: (record.Ref_Target_External_Eye ?? 9).toString(),
-      FollowUp_Attendance_Status: (record.FollowUp_Attendance_Status ?? 9).toString(),
+      // Protocol v6.4 domains: attendance 0..5, transfer/dropout 0..2, academic 0..2.
+      FollowUp_Attendance_Status: academicStatusToCode(record.FollowUp_Attendance_Status) === null
+        ? ''
+        : String(academicStatusToCode(record.FollowUp_Attendance_Status)),
       FollowUp_Provider_Type: (record.FollowUp_Provider_Type ?? 0).toString(),
       FollowUp_Diagnostic_Done: (record.FollowUp_Diagnostic_Done ?? 0).toString(),
       FollowUp_Transfer_Dropout_Flag: (record.FollowUp_Transfer_Dropout_Flag ?? 0).toString(),
@@ -253,7 +338,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       Days_to_Dispensing: record.Days_to_Dispensing === null || record.Days_to_Dispensing === undefined
         ? ''
         : String(record.Days_to_Dispensing),
-      Academic_Status_Note: record.Academic_Status_Note ?? '',
+      Academic_Status_Note: academicStatusToCode(record.Academic_Status_Note) === null
+        ? ''
+        : String(academicStatusToCode(record.Academic_Status_Note)),
     });
   };
 
@@ -286,7 +373,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       Ref_Target_Strabismus: Number(goldForm.Ref_Target_Strabismus),
       Ref_Target_Ptosis: Number(goldForm.Ref_Target_Ptosis),
       Ref_Target_External_Eye: Number(goldForm.Ref_Target_External_Eye),
-      FollowUp_Attendance_Status: Number(goldForm.FollowUp_Attendance_Status),
+      FollowUp_Attendance_Status: goldForm.FollowUp_Attendance_Status === ''
+        ? undefined
+        : Number(goldForm.FollowUp_Attendance_Status),
       FollowUp_Provider_Type: Number(goldForm.FollowUp_Provider_Type),
       FollowUp_Diagnostic_Done: Number(goldForm.FollowUp_Diagnostic_Done),
       FollowUp_Transfer_Dropout_Flag: Number(goldForm.FollowUp_Transfer_Dropout_Flag),
@@ -297,7 +386,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       Days_to_Dispensing: goldForm.Days_to_Dispensing.trim() === ''
         ? null
         : Number(goldForm.Days_to_Dispensing),
-      Academic_Status_Note: goldForm.Academic_Status_Note.trim(),
+      Academic_Status_Note: goldForm.Academic_Status_Note === ''
+        ? undefined
+        : Number(goldForm.Academic_Status_Note),
     };
     try {
       await upsertScreeningRecord(updated, selectedGoldRecord.Owner_ID);
@@ -305,7 +396,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setSelectedGoldRecord(updated);
       if (onRefresh) await onRefresh();
     } catch (err: any) {
-      notify(err?.message ?? 'تعذر الحفظ.', 'error');
+      // Phase 3: queue the failed push in the IndexedDB outbox (backoff retry)
+      // so the supervisor edit is never lost to a transient network error.
+      try {
+        const { enqueueRecordSync } = await import('../utils/supabaseClient');
+        await enqueueRecordSync(updated, selectedGoldRecord.Owner_ID);
+        notify('أُضيف التعديل إلى صندوق المزامنة المؤجل — ستتم المزامنة تلقائياً.', 'info');
+      } catch {
+        notify(err?.message ?? 'تعذر الحفظ.', 'error');
+      }
     }
   };
 
@@ -386,7 +485,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             type="search"
             value={searchTerm}
             onChange={(event) => setSearchTerm(event.target.value)}
-            placeholder="بحث بالكود أو المدرسة أو الفاحص…"
+            placeholder="بحث بالاسم أو الكود أو المدرسة أو الفاحص…"
             aria-label="بحث في السجلات"
             className="w-full text-xs pr-9 pl-3 py-2 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
           />
@@ -445,9 +544,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           type="button"
           onClick={() => handleExport(filtered, 'Filtered')}
           className="inline-flex items-center gap-1.5 rounded-xl bg-blue-700 px-4 py-2 text-xs font-bold text-white hover:bg-blue-800 transition"
+          title="ملف SPSS التحليلي: 79 عموداً بدون أسماء (متوافق مع IRB)"
         >
           <Download size={14} aria-hidden="true" />
-          تصدير النتائج المفلترة (CSV)
+          تصدير SPSS (بدون أسماء)
+        </button>
+        <button
+          type="button"
+          onClick={() => handleExportLinking(filtered)}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100 transition"
+          title="كشف مطابقة المركز: 80 عموداً تشمل اسم الطالب (للمطابقة فقط)"
+        >
+          <Download size={14} aria-hidden="true" />
+          كشف مطابقة المركز (بالأسماء)
         </button>
         <button
           type="button"
@@ -456,6 +565,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         >
           <Download size={14} aria-hidden="true" />
           تصدير كل السجلات (CSV)
+        </button>
+        <button
+          type="button"
+          onClick={() => void handleExportSusExaminer()}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-teal-300 bg-teal-50 px-4 py-2 text-xs font-bold text-teal-900 hover:bg-teal-100 transition"
+          title="albasar_sus_examiner.csv — 12 متغيراً رسمياً (UTF-8 BOM)"
+        >
+          <Download size={14} aria-hidden="true" />
+          SUS الفاحصين (12)
+        </button>
+        <button
+          type="button"
+          onClick={() => void handleExportQa()}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-violet-300 bg-violet-50 px-4 py-2 text-xs font-bold text-violet-900 hover:bg-violet-100 transition"
+          title="albasar_specialist_qa.csv — فحص الـ10% المكرر المعمّى (9 أعمدة)"
+        >
+          <Download size={14} aria-hidden="true" />
+          QA المكرر (9)
         </button>
       </div>
 
@@ -466,6 +593,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <thead className="bg-slate-100 text-slate-700 sticky top-0 z-10 border-b border-slate-200">
               <tr>
                 <th className="py-2.5 px-3 font-bold">كود التلميذ</th>
+                <th className="py-2.5 px-3 font-bold">اسم الطالب</th>
                 <th className="py-2.5 px-3 font-bold">المدرسة</th>
                 <th className="py-2.5 px-3 font-bold">الفاحص</th>
                 <th className="py-2.5 px-3 font-bold">حالة الإحالة</th>
@@ -475,7 +603,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <tbody className="divide-y divide-slate-100 text-slate-700">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-8 text-center text-slate-400 font-sans">
+                  <td colSpan={6} className="py-8 text-center text-slate-400 font-sans">
                     {records.length === 0
                       ? 'لا توجد سجلات في السحابة بعد. ابدأ الفحص ثم اضغط «تحديث البيانات الحية».'
                       : 'لا توجد سجلات مطابقة للمرشحات الحالية.'}
@@ -487,6 +615,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   return (
                     <tr key={record.Child_ID} className="hover:bg-blue-50/40 transition">
                       <td className="py-2 px-3 font-bold font-mono text-blue-900">{record.Child_ID}</td>
+                      <td className="py-2 px-3 font-sans">{record.Child_Name || '—'}</td>
                       <td className="py-2 px-3 font-sans">{record.School_Name || '—'}</td>
                       <td className="py-2 px-3 font-sans">
                         {record.Examiner_Full_Name || record.Examiner_ID || '—'}
@@ -644,7 +773,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         className="flex w-full items-center justify-between gap-3 px-4 py-3 text-right hover:bg-teal-50/50"
                       >
                         <span className="font-mono text-xs font-bold text-teal-900">{r.Child_ID}</span>
-                        <span className="flex-1 truncate text-[11px] text-slate-500">{r.School_Name || '—'}</span>
+                        <span className="flex-1 truncate text-[11px] text-slate-500">{r.Child_Name || r.School_Name || '—'}</span>
                         <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${pending ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
                           {pending ? 'بانتظار المعيار' : 'مكتمل'}
                         </span>
@@ -658,7 +787,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
-                  <h4 className="text-sm font-black text-slate-900">{selectedGoldRecord.Child_ID}</h4>
+                  <h4 className="text-sm font-black text-slate-900">
+                    {selectedGoldRecord.Child_Name || 'بدون اسم'}
+                    <span className="mr-2 font-mono text-xs font-bold text-slate-500">{selectedGoldRecord.Child_ID}</span>
+                  </h4>
                   <p className="mt-0.5 text-[11px] text-slate-500">
                     {selectedGoldRecord.School_Name || '—'} · الصف {selectedGoldRecord.Grade_Level ?? '—'} · العمر {selectedGoldRecord.Age_Years ?? '—'} · {selectedGoldRecord.Gender || '—'} · نظارة: {selectedGoldRecord.Wears_Glasses ? 'نعم' : 'لا'}
                   </p>
@@ -869,9 +1001,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </h4>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <label className="block text-[11px] font-bold text-slate-700">
-                    حضور المتابعة
+                    حضور المتابعة (0–5)
                     <div className="mt-1.5 flex flex-wrap gap-1.5">
-                      {REFERENCE_CODES.map(([val, codeLabel]) => (
+                      {V64_ATTENDANCE_CODES.map(([val, codeLabel]) => (
                         <button
                           key={val}
                           type="button"
@@ -900,25 +1032,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </label>
 
                   <label className="block text-[11px] font-bold text-slate-700">
-                    مصدر صرف النظارة
+                    مصدر صرف النظارة (0–3)
                     <select
                       value={goldForm.Spectacles_Dispensed_Source}
                       onChange={(e) => setGoldForm((f) => ({ ...f, Spectacles_Dispensed_Source: e.target.value }))}
                       className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
                     >
                       <option value="0">0 · لم تُصرف</option>
-                      <option value="1">1 · مركز صحي حكومي</option>
-                      <option value="2">2 · عيادة خاصة</option>
-                      <option value="3">3 · المدرسة</option>
+                      <option value="1">1 · ورشة النظارات الحكومية</option>
+                      <option value="2">2 · قيد التصنيع (الورشة الحكومية)</option>
+                      <option value="3">3 · حساب خاص</option>
                     </select>
                   </label>
 
                   <label className="block text-[11px] font-bold text-slate-700">
-                    محاولات الاتصال
+                    محاولات الاتصال (0–3)
                     <input
                       type="number"
                       min={0}
-                      max={20}
+                      max={3}
                       inputMode="numeric"
                       value={goldForm.FollowUp_Phone_Attempts}
                       onChange={(e) => setGoldForm((f) => ({ ...f, FollowUp_Phone_Attempts: e.target.value }))}
@@ -941,19 +1073,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </label>
 
                   <label className="block text-[11px] font-bold text-slate-700">
-                    ملاحظة الحالة الدراسية
-                    <input
-                      type="text"
+                    الحالة الدراسية (0–2)
+                    <select
                       value={goldForm.Academic_Status_Note}
                       onChange={(e) => setGoldForm((f) => ({ ...f, Academic_Status_Note: e.target.value }))}
-                      placeholder="حضور / تحصيل"
-                      className="mt-1.5 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
-                    />
+                      className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+                    >
+                      <option value="">— غير موثق —</option>
+                      {V64_ACADEMIC_STATUS_CODES.map(([val, codeLabel]) => (
+                        <option key={val} value={val}>{val} · {codeLabel}</option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="block text-[11px] font-bold text-slate-700 sm:col-span-2">
+                    النقل / التسرب (0–2)
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {V64_TRANSFER_DROPOUT_CODES.map(([val, codeLabel]) => (
+                        <button
+                          key={val}
+                          type="button"
+                          onClick={() => setGoldForm((f) => ({ ...f, FollowUp_Transfer_Dropout_Flag: val }))}
+                          className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-bold ${goldForm.FollowUp_Transfer_Dropout_Flag === val ? 'border-teal-600 bg-teal-50 text-teal-800' : 'border-slate-300 bg-white text-slate-600'}`}
+                          aria-label={`النقل / التسرب: ${codeLabel}`}
+                        >
+                          {val} · {codeLabel}
+                        </button>
+                      ))}
+                    </div>
                   </label>
 
                   {([
                     ['FollowUp_Diagnostic_Done', 'الفحص التشخيصي مُنجز'],
-                    ['FollowUp_Transfer_Dropout_Flag', 'نقل / تسرب'],
                     ['Tier2_Cycloplegic_Done', 'فحص سيكولوجيكي'],
                     ['Spectacles_Prescribed', 'وصفت نظارة'],
                   ] as const).map(([field, label]) => (

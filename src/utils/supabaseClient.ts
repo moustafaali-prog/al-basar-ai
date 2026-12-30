@@ -1,6 +1,21 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
-import type { StudentScreeningRecord } from '../types';
+import type {
+  SpecialistQADuplicateRecord,
+  StudentScreeningRecord,
+  SUSEvaluationRecord,
+} from '../types';
+import { normalizeClinicalRecordInvariants } from './clinicalRecordInvariants';
+import { academicStatusToCode, attendanceStatusToCode } from './spssExport';
+import {
+  clearOutbox,
+  enqueueOutboxEntry,
+  listOutboxEntries,
+  markOutboxFailed,
+  markOutboxSucceeded,
+  outboxPendingCount,
+  takeDueOutboxEntries,
+} from './syncOutbox';
 import {
   isSupabaseConfigured,
   SUPABASE_ANON_KEY_VALUE,
@@ -155,6 +170,25 @@ const toSafeNum63 = (value: unknown): number | null => {
 };
 
 /**
+ * Coerce a value to an integer inside the closed domain `[min, max]`, or
+ * `null`. Protocol v6.4 code domains are enforced at the trust boundary so a
+ * legacy sentinel (e.g. Visit-2 attendance `9`) or an out-of-range value can
+ * never violate the schema CHECK constraints — it becomes SQL NULL instead.
+ */
+const toSafeDomainInt = (value: unknown, min: number, max: number): number | null => {
+  const parsed = toSafeInt(value);
+  if (parsed === null) return null;
+  return parsed >= min && parsed <= max ? parsed : null;
+};
+
+/** Row cell → trimmed string, or `null` for SQL NULL. */
+const rowStr = (value: unknown): string | null =>
+  value === null || value === undefined ? null : String(value);
+
+/** Row cell → finite number, or `null` for SQL NULL / non-numeric text. */
+const rowNum = (value: unknown): number | null => toSafeNum(value);
+
+/**
  * Explicit 1:1 mapper between the local `StudentScreeningRecord` shape and the
  * exact lowercase PostgreSQL columns declared in `supabase/schema.sql`.
  * Local-only fields such as `_syncStatus` are intentionally omitted.
@@ -177,10 +211,14 @@ export function mapRecordToSupabaseRow(
   record: StudentScreeningRecord,
   ownerId?: string | null,
 ): Record<string, unknown> {
+  // Normalize legacy/imported rows at the trust boundary. Code 88 is a
+  // sentinel, not a LogMAR value, and photo-consent 0 means that all ocular
+  // measurements are SQL NULL.
+  record = normalizeClinicalRecordInvariants(record);
   return {
     child_id: record.Child_ID,
-    // IRB Option A: the child name is never written to Supabase.
-    child_name: null,
+    // Child_Name syncs to Supabase for supervisor/PHCC matching, but is NOT exported in SPSS CSV.
+    child_name: n(record.Child_Name?.trim()),
     owner_id: ownerId ?? n(record.Owner_ID),
     examiner_id: record.Examiner_ID,
     examiner_full_name: n(record.Examiner_Full_Name),
@@ -222,6 +260,17 @@ export function mapRecordToSupabaseRow(
     who_screening: n(record.WHO_Screening),
     external_eye_findings: n(record.WHO_Screening?.externalEyeFindings),
     who_referral_flag: toSafeInt(record.WHO_Referral_Flag),
+    // Protocol v6.4 (Table 8 #30-32, #57-61): WHO pre-screen history flags,
+    // the four Sec 3.4 external-eye flags and the exploratory asthenopia
+    // score — all domain-guarded (0/1 and 0..5) at the trust boundary.
+    pre_has_diabetes: toSafeDomainInt(record.Pre_Has_Diabetes, 0, 1),
+    pre_eye_pain_itching: toSafeDomainInt(record.Pre_Eye_Pain_Itching, 0, 1),
+    pre_parent_teacher_concern: toSafeDomainInt(record.Pre_Parent_Teacher_Concern, 0, 1),
+    ext_eyelid_crust_pus: toSafeDomainInt(record.Ext_Eyelid_Crust_Pus, 0, 1),
+    ext_watery_discharge: toSafeDomainInt(record.Ext_Watery_Discharge, 0, 1),
+    ext_conjunctival_redness: toSafeDomainInt(record.Ext_Conjunctival_Redness, 0, 1),
+    ext_corneal_haziness: toSafeDomainInt(record.Ext_Corneal_Haziness, 0, 1),
+    local_asthenopia_score: toSafeDomainInt(record.Local_Asthenopia_Score, 0, 5),
     crossover_sequence: record.Crossover_Sequence,
     paper_snellen_od: record.Paper_Snellen_OD,
     paper_logmar_od: toSafeNum63(record.Paper_LogMAR_OD),
@@ -260,25 +309,30 @@ export function mapRecordToSupabaseRow(
     cv_strabismus_flag: toSafeInt(record.CV_Strabismus_Flag),
     cv_ptosis_flag: toSafeInt(record.CV_Ptosis_Flag),
     cv_failure_retry_count: toSafeInt(record.CV_Failure_Retry_Count),
-    blur_card_tier: toSafeInt(record.Blur_Card_Tier),
-    asthenopia_score: toSafeInt(record.Asthenopia_Score),
+    blur_card_tier: toSafeDomainInt(record.Blur_Card_Tier, 0, 3),
+    asthenopia_score: toSafeDomainInt(record.Asthenopia_Score, 0, 5),
     final_triage_referral: toSafeInt(record.Final_Triage_Referral),
     al_basar_composite_refer_6_12: toSafeInt(record.AlBasar_Composite_Refer_6_12),
     actual_referral_issued: toSafeInt(record.Actual_Referral_Issued),
     referral_urgency: record.Referral_Urgency,
     referral_phcc: record.Referral_PHCC,
     follow_up_status: toSafeInt(record.FollowUp_Status),
-    followup_attendance_status: toSafeInt(record.FollowUp_Attendance_Status),
-    followup_provider_type: toSafeInt(record.FollowUp_Provider_Type),
-    followup_diagnostic_done: toSafeInt(record.FollowUp_Diagnostic_Done),
-    followup_transfer_dropout_flag: toSafeInt(record.FollowUp_Transfer_Dropout_Flag),
-    followup_phone_attempts: toSafeInt(record.FollowUp_Phone_Attempts),
-    tier2_cycloplegic_done: toSafeInt(record.Tier2_Cycloplegic_Done),
-    spectacles_prescribed: toSafeInt(record.Spectacles_Prescribed),
-    spectacles_prescribed_fitted: toSafeInt(record.Spectacles_Prescribed_Fitted),
-    spectacles_dispensed_source: toSafeInt(record.Spectacles_Dispensed_Source),
+    // Protocol v6.4 Visit-2 code domains are enforced here: legacy 8/9
+    // attendance sentinels and out-of-range values become SQL NULL so the
+    // schema CHECK constraints (0..5 / 0..2 / 0..3) can never reject a sync.
+    followup_attendance_status: attendanceStatusToCode(record.FollowUp_Attendance_Status),
+    followup_provider_type: toSafeDomainInt(record.FollowUp_Provider_Type, 0, 3),
+    followup_diagnostic_done: toSafeDomainInt(record.FollowUp_Diagnostic_Done, 0, 1),
+    followup_transfer_dropout_flag: toSafeDomainInt(record.FollowUp_Transfer_Dropout_Flag, 0, 2),
+    followup_phone_attempts: toSafeDomainInt(record.FollowUp_Phone_Attempts, 0, 3),
+    tier2_cycloplegic_done: toSafeDomainInt(record.Tier2_Cycloplegic_Done, 0, 1),
+    spectacles_prescribed: toSafeDomainInt(record.Spectacles_Prescribed, 0, 1),
+    spectacles_prescribed_fitted: toSafeDomainInt(record.Spectacles_Prescribed_Fitted, 0, 1),
+    spectacles_dispensed_source: toSafeDomainInt(record.Spectacles_Dispensed_Source, 0, 3),
     days_to_dispensing: toSafeInt(record.Days_to_Dispensing),
-    academic_status_note: n(record.Academic_Status_Note),
+    // v6.4 integer code (0=Regular, 1=Repeating, 2=Dropout); legacy Arabic
+    // free-text maps onto the codes, anything ambiguous becomes SQL NULL.
+    academic_status_note: academicStatusToCode(record.Academic_Status_Note),
     ref_specialist_id: n(record.Ref_Specialist_ID),
     ref_target_acuity_refractive: toSafeInt(record.Ref_Target_Acuity_Refractive),
     ref_target_strabismus: toSafeInt(record.Ref_Target_Strabismus),
@@ -316,7 +370,7 @@ export function mapSupabaseRowToRecord(row: Record<string, unknown>): StudentScr
   const whoScreening = (row.who_screening ?? null) as StudentScreeningRecord['WHO_Screening'];
   const externalFindings = row.external_eye_findings;
 
-  return {
+  const mapped: StudentScreeningRecord = {
     Child_ID: String(row.child_id ?? ''),
     Child_Name: str(row.child_name),
     Examiner_ID: String(row.examiner_id ?? ''),
@@ -361,12 +415,22 @@ export function mapSupabaseRowToRecord(row: Record<string, unknown>): StudentScr
     WHO_PreScreen: (row.who_pre_screen ?? undefined) as StudentScreeningRecord['WHO_PreScreen'],
     WHO_Screening: whoScreening ?? undefined,
     WHO_Referral_Flag: num(row.who_referral_flag),
+    // Protocol v6.4 mirror columns (Table 8 #30-32, #57-61). SQL NULL stays
+    // null on the record — never a fabricated 0.
+    Pre_Has_Diabetes: num(row.pre_has_diabetes) ?? null,
+    Pre_Eye_Pain_Itching: num(row.pre_eye_pain_itching) ?? null,
+    Pre_Parent_Teacher_Concern: num(row.pre_parent_teacher_concern) ?? null,
+    Ext_Eyelid_Crust_Pus: num(row.ext_eyelid_crust_pus) ?? null,
+    Ext_Watery_Discharge: num(row.ext_watery_discharge) ?? null,
+    Ext_Conjunctival_Redness: num(row.ext_conjunctival_redness) ?? null,
+    Ext_Corneal_Haziness: num(row.ext_corneal_haziness) ?? null,
+    Local_Asthenopia_Score: num(row.local_asthenopia_score) ?? null,
     Crossover_Sequence: str(row.crossover_sequence) ?? '',
     Paper_Snellen_OD: str(row.paper_snellen_od) ?? '',
     Paper_LogMAR_OD: num(row.paper_logmar_od) ?? null,
     Paper_Snellen_OS: str(row.paper_snellen_os) ?? '',
     Paper_LogMAR_OS: num(row.paper_logmar_os) ?? null,
-    Paper_LogMAR_Worse: num(row.paper_logmar_worse),
+    Paper_LogMAR_Worse: num(row.paper_logmar_worse) ?? null,
     Paper_Time_Sec: num(row.paper_time_sec) ?? 0,
     Paper_Referral: num(row.paper_referral) ?? 0,
     Paper_Untestable_Flag: num(row.paper_untestable_flag),
@@ -378,7 +442,7 @@ export function mapSupabaseRowToRecord(row: Record<string, unknown>): StudentScr
     Smart_Snellen_OS: str(row.smart_snellen_os) ?? '',
     Smart_Acuity_OS_Below_Test_Range: bool(row.smart_acuity_os_below_test_range),
     Smart_LogMAR_OS: num(row.smart_logmar_os) ?? null,
-    Smart_LogMAR_Worse: num(row.smart_logmar_worse),
+    Smart_LogMAR_Worse: num(row.smart_logmar_worse) ?? null,
     Smart_IOD_LogMAR: num(row.smart_iod_logmar) ?? null,
     Smart_Time_Sec: num(row.smart_time_sec) ?? 0,
     Smart_Acuity_Time_Sec: num(row.smart_acuity_time_sec),
@@ -414,7 +478,7 @@ export function mapSupabaseRowToRecord(row: Record<string, unknown>): StudentScr
     Spectacles_Prescribed_Fitted: num(row.spectacles_prescribed_fitted),
     Spectacles_Dispensed_Source: num(row.spectacles_dispensed_source),
     Days_to_Dispensing: num(row.days_to_dispensing) ?? null,
-    Academic_Status_Note: str(row.academic_status_note),
+    Academic_Status_Note: num(row.academic_status_note),
     Ref_Specialist_ID: str(row.ref_specialist_id),
     Ref_Target_Acuity_Refractive: num(row.ref_target_acuity_refractive),
     Ref_Target_Strabismus: num(row.ref_target_strabismus),
@@ -433,6 +497,9 @@ export function mapSupabaseRowToRecord(row: Record<string, unknown>): StudentScr
       ? { WHO_Screening: { ...whoScreening, externalEyeFindings: externalFindings as string[] } }
       : {}),
   };
+  // Re-apply the SQL-NULL invariants on the way IN: code 88 must never leak
+  // out of a numeric column and consent-0 rows keep their ocular NULLs.
+  return normalizeClinicalRecordInvariants(mapped);
 }
 
 /**
@@ -441,9 +508,16 @@ export function mapSupabaseRowToRecord(row: Record<string, unknown>): StudentScr
  *   * an examiner sees only the rows whose `owner_id` matches their `auth.uid()`
  *   * an admin (`app_metadata.role = 'admin'`) sees every row
  *
+ * Rows are fetched in 1,000-row pages via `.range()` and ordered by
+ * `examination_date desc` with `child_id` as a deterministic tiebreaker, so a
+ * study that grows past Supabase's default 1,000-row response cap is **never**
+ * silently truncated.
+ *
  * There is no anon fallback: an unauthenticated call is rejected by the
  * database rather than silently widening the blast radius.
  */
+export const FETCH_PAGE_SIZE = 1000;
+
 export async function fetchScreeningRecords(): Promise<StudentScreeningRecord[]> {
   const client = getSupabaseClient();
   if (!client) throw new Error('Supabase client is not available.');
@@ -453,11 +527,36 @@ export async function fetchScreeningRecords(): Promise<StudentScreeningRecord[]>
     throw new Error('تسجيل الدخول مطلوب لقراءة السجلات السحابية.');
   }
 
-  const { data, error } = await client.from(TABLE).select('*');
-  if (error) {
-    throw new Error(`HTTP ${(error as { status?: number }).status ?? ''}: ${error.message}`);
+  const rows: Record<string, unknown>[] = [];
+  let from = 0;
+  for (;;) {
+    const { data, error } = await client
+      .from(TABLE)
+      .select('*')
+      .order('examination_date', { ascending: false, nullsFirst: false })
+      .order('child_id', { ascending: true })
+      .range(from, from + FETCH_PAGE_SIZE - 1);
+
+    if (error) {
+      const status = (error as { status?: number }).status;
+      if (status === 401 || status === 403) {
+        throw new Error(
+          'انتهت صلاحية جلسة الدخول (JWT) أو لا تملك صلاحية القراءة. أعد تسجيل الدخول ثم أعد المحاولة.',
+        );
+      }
+      throw new Error(`HTTP ${status ?? ''}: ${error.message}`);
+    }
+
+    const page = (data ?? []) as Record<string, unknown>[];
+    rows.push(...page);
+    // A short page is the last page (fewer than 1,000 rows returned).
+    if (page.length < FETCH_PAGE_SIZE) break;
+    from += FETCH_PAGE_SIZE;
+    // Safety guard: 200 pages = 200,000 records. Stop rather than loop forever
+    // if a misconfigured server ignores `.range()`.
+    if (from >= FETCH_PAGE_SIZE * 200) break;
   }
-  const rows = (data ?? []) as Record<string, unknown>[];
+
   return rows.map(mapSupabaseRowToRecord);
 }
 
@@ -777,4 +876,371 @@ export async function testSupabaseUpsert(): Promise<SupabaseDiagnostic> {
       message: error instanceof Error ? error.message : String(error),
     };
   }
+}
+
+/* ================================================================== *
+ * Phase 3 (Protocol v6.4) — SUS + specialist QA sync + blinded RPCs
+ * ================================================================== */
+
+const SUS_TABLE = 'sus_evaluations';
+const QA_TABLE = 'specialist_qa_duplicates';
+const REF_TARGET_ALLOWED = [0, 1, 2, 8, 9];
+
+const toRefTargetCode = (value: unknown): number | null => {
+  const parsed = toSafeInt(value);
+  return parsed !== null && REF_TARGET_ALLOWED.includes(parsed) ? parsed : null;
+};
+
+/** SUS evaluation → `sus_evaluations` row (answers domain-guarded 1..5). */
+export function mapSusEvaluationToRow(
+  evaluation: SUSEvaluationRecord,
+  ownerId?: string | null,
+): Record<string, unknown> {
+  const answer = (index: number): number | null => {
+    const value = evaluation.answers?.[index];
+    return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 5
+      ? value
+      : null;
+  };
+  return {
+    id: evaluation.id,
+    // owner_id is omitted when unknown so the column default `auth.uid()`
+    // fills it in server-side (required by the RLS insert policy).
+    ...(ownerId ? { owner_id: ownerId } : {}),
+    examiner_id: evaluation.examinerId,
+    examiner_name: n(evaluation.examinerName),
+    phcc_or_hospital: n(evaluation.phccOrHospital),
+    examiner_role: n(evaluation.role),
+    evaluation_date: n(evaluation.evaluationDate),
+    q1: answer(0),
+    q2: answer(1),
+    q3: answer(2),
+    q4: answer(3),
+    q5: answer(4),
+    q6: answer(5),
+    q7: answer(6),
+    q8: answer(7),
+    q9: answer(8),
+    q10: answer(9),
+    sus_total_score: toSafeDomainInt(evaluation.susScore, 0, 100),
+    grade: n(evaluation.grade),
+    acceptability: n(evaluation.acceptability),
+    notes: n(evaluation.notes),
+  };
+}
+
+function mapSusRowToEvaluation(row: Record<string, unknown>): SUSEvaluationRecord {
+  const answer = (key: string): number => {
+    const value = Number(row[key]);
+    return Number.isInteger(value) && value >= 1 && value <= 5 ? value : 0;
+  };
+  return {
+    id: String(row.id ?? ''),
+    examinerId: String(row.examiner_id ?? ''),
+    examinerName: rowStr(row.examiner_name) ?? '',
+    phccOrHospital: rowStr(row.phcc_or_hospital) ?? '',
+    role: rowStr(row.examiner_role) ?? '',
+    evaluationDate: rowStr(row.evaluation_date) ?? '',
+    answers: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((index) => answer(`q${index}`)),
+    susScore: rowNum(row.sus_total_score) ?? 0,
+    grade: rowStr(row.grade) ?? '',
+    acceptability: rowStr(row.acceptability) ?? '',
+    notes: rowStr(row.notes) ?? '',
+  };
+}
+
+/** Specialist QA duplicate → `specialist_qa_duplicates` row. */
+export function mapSpecialistQaToRow(
+  qa: SpecialistQADuplicateRecord,
+  ownerId?: string | null,
+): Record<string, unknown> {
+  return {
+    child_id: qa.Child_ID,
+    school_id: n(qa.School_ID),
+    primary_specialist_id: qa.Primary_Specialist_ID,
+    qa_specialist_id: qa.QA_Specialist_ID,
+    qa_exam_date: n(qa.QA_Exam_Date),
+    qa_ref_target_acuity_refractive: toRefTargetCode(qa.QA_Ref_Target_Acuity_Refractive),
+    qa_ref_target_strabismus: toRefTargetCode(qa.QA_Ref_Target_Strabismus),
+    qa_ref_target_ptosis: toRefTargetCode(qa.QA_Ref_Target_Ptosis),
+    qa_ref_target_external_eye: toRefTargetCode(qa.QA_Ref_Target_External_Eye),
+    ...(ownerId ? { owner_id: ownerId } : {}),
+  };
+}
+
+async function requireSignedClient(): Promise<SupabaseClient> {
+  const client = getSupabaseClient();
+  if (!client) throw new Error('Supabase is not configured: missing project URL or anon key.');
+  const token = await getAuthAccessToken();
+  if (!token) {
+    throw new Error('لا توجد جلسة سحابية موقعة - سجّل الدخول قبل المزامنة.');
+  }
+  return client;
+}
+
+/** Upserts one SUS evaluation (RLS: examiner's own rows / admin). */
+export async function upsertSusEvaluation(
+  evaluation: SUSEvaluationRecord,
+  ownerId?: string | null,
+): Promise<void> {
+  const client = await requireSignedClient();
+  const { error } = await client
+    .from(SUS_TABLE)
+    .upsert(mapSusEvaluationToRow(evaluation, ownerId), { onConflict: 'id' });
+  if (error) throw new Error(error.message);
+}
+
+/** Pulls every SUS evaluation the current role may read (RLS-decided). */
+export async function fetchSusEvaluations(): Promise<SUSEvaluationRecord[]> {
+  const client = await requireSignedClient();
+  const { data, error } = await client
+    .from(SUS_TABLE)
+    .select('*')
+    .order('evaluation_date', { ascending: false, nullsFirst: false });
+  if (error) throw new Error(error.message);
+  return ((data ?? []) as Record<string, unknown>[]).map(mapSusRowToEvaluation);
+}
+
+/**
+ * Upserts one blinded 10% duplicate QA exam. `child_id` is the primary key,
+ * so a repeated QA exam for the same child replaces the previous duplicate
+ * (the outbox relies on the same idempotency key).
+ */
+export async function upsertSpecialistQaDuplicate(
+  qa: SpecialistQADuplicateRecord,
+  ownerId?: string | null,
+): Promise<void> {
+  const client = await requireSignedClient();
+  const { error } = await client
+    .from(QA_TABLE)
+    .upsert(mapSpecialistQaToRow(qa, ownerId), { onConflict: 'child_id' });
+  if (error) throw new Error(error.message);
+}
+
+/** Pulls every QA duplicate the current reference role may read (RLS). */
+export async function fetchSpecialistQaDuplicates(): Promise<SpecialistQADuplicateRecord[]> {
+  const client = await requireSignedClient();
+  const { data, error } = await client
+    .from(QA_TABLE)
+    .select('*')
+    .order('created_at', { ascending: false, nullsFirst: false });
+  if (error) throw new Error(error.message);
+  return ((data ?? []) as Record<string, unknown>[]).map((row) => ({
+    School_ID: rowStr(row.school_id) ?? '',
+    Child_ID: String(row.child_id ?? ''),
+    Primary_Specialist_ID: String(row.primary_specialist_id ?? ''),
+    QA_Specialist_ID: String(row.qa_specialist_id ?? ''),
+    QA_Exam_Date: rowStr(row.qa_exam_date) ?? '',
+    QA_Ref_Target_Acuity_Refractive: rowNum(row.qa_ref_target_acuity_refractive) ?? 9,
+    QA_Ref_Target_Strabismus: rowNum(row.qa_ref_target_strabismus) ?? 9,
+    QA_Ref_Target_Ptosis: rowNum(row.qa_ref_target_ptosis) ?? 9,
+    QA_Ref_Target_External_Eye: rowNum(row.qa_ref_target_external_eye) ?? 9,
+  }));
+}
+
+/* ------------------------------------------------------------------ *
+ * Blinded PHCC verification RPCs (the ONLY phcc_verifier pathway)
+ * ------------------------------------------------------------------ */
+
+/** One row of `get_phcc_blinded_roster` — Station B/C fields never appear. */
+export type PhccBlindedRosterRow = Record<string, unknown>;
+
+/**
+ * Calls the SECURITY DEFINER RPC that returns the blinded roster: identity +
+ * Visit 1/2 reference fields only. Zero Station B/C scores, zero
+ * `actual_referral_issued`, zero `blur_card_tier`.
+ */
+export async function fetchPhccBlindedRoster(
+  schoolId?: string | null,
+): Promise<PhccBlindedRosterRow[]> {
+  const client = await requireSignedClient();
+  const { data, error } = await client.rpc('get_phcc_blinded_roster', {
+    p_school_id: schoolId ?? null,
+  });
+  if (error) throw new Error(error.message);
+  return (data ?? []) as PhccBlindedRosterRow[];
+}
+
+export interface PhccVerificationSubmission {
+  childId: string;
+  refSpecialistId: string;
+  goldStandardMethod?: string;
+  goldStandardDate?: string;
+  goldStandardMasked?: 'YES' | 'NO';
+  refTargetAcuityRefractive?: number | null;
+  refTargetStrabismus?: number | null;
+  refTargetPtosis?: number | null;
+  refTargetExternalEye?: number | null;
+  followUpAttendanceStatus?: number | null;
+  followUpProviderType?: number | null;
+  followUpDiagnosticDone?: number | null;
+  followUpTransferDropoutFlag?: number | null;
+  followUpPhoneAttempts?: number | null;
+  tier2CycloplegicDone?: number | null;
+  spectaclesPrescribed?: number | null;
+  spectaclesDispensedSource?: number | null;
+  daysToDispensing?: number | null;
+  academicStatusNote?: number | null;
+}
+
+/**
+ * Calls the SECURITY DEFINER RPC that updates ONLY the reference/Visit-2
+ * columns of one child. School screening measurements are untouchable here.
+ */
+export async function submitPhccVerification(submission: PhccVerificationSubmission): Promise<number> {
+  const client = await requireSignedClient();
+  const { data, error } = await client.rpc('submit_phcc_verification', {
+    p_child_id: submission.childId,
+    p_ref_specialist_id: submission.refSpecialistId,
+    p_gold_standard_method: submission.goldStandardMethod ?? null,
+    p_gold_standard_date: submission.goldStandardDate ?? null,
+    p_gold_standard_masked: submission.goldStandardMasked ?? 'YES',
+    p_ref_target_acuity_refractive: submission.refTargetAcuityRefractive ?? null,
+    p_ref_target_strabismus: submission.refTargetStrabismus ?? null,
+    p_ref_target_ptosis: submission.refTargetPtosis ?? null,
+    p_ref_target_external_eye: submission.refTargetExternalEye ?? null,
+    p_followup_attendance_status: submission.followUpAttendanceStatus ?? null,
+    p_followup_provider_type: submission.followUpProviderType ?? null,
+    p_followup_diagnostic_done: submission.followUpDiagnosticDone ?? null,
+    p_followup_transfer_dropout_flag: submission.followUpTransferDropoutFlag ?? null,
+    p_followup_phone_attempts: submission.followUpPhoneAttempts ?? null,
+    p_tier2_cycloplegic_done: submission.tier2CycloplegicDone ?? null,
+    p_spectacles_prescribed: submission.spectaclesPrescribed ?? null,
+    p_spectacles_dispensed_source: submission.spectaclesDispensedSource ?? null,
+    p_days_to_dispensing: submission.daysToDispensing ?? null,
+    p_academic_status_note: submission.academicStatusNote ?? null,
+  });
+  if (error) throw new Error(error.message);
+  return typeof data === 'number' ? data : 0;
+}
+
+/* ------------------------------------------------------------------ *
+ * Offline sync outbox (IndexedDB) — record / sus / specialist_qa
+ * ------------------------------------------------------------------ */
+
+/**
+ * Queues one screening record for the cloud. The RAW record is stored in the
+ * IndexedDB outbox (`albasar_sync_outbox_db`) and mapped at flush time, so
+ * the mapping layer can evolve without invalidating queued rows.
+ */
+export async function enqueueRecordSync(
+  record: StudentScreeningRecord,
+  ownerId?: string | null,
+): Promise<void> {
+  if (!record.Child_ID?.trim()) return;
+  await enqueueOutboxEntry({
+    kind: 'record',
+    payloadKey: normalizeClinicalRecordInvariants(record).Child_ID.trim(),
+    payload: record,
+    ownerId: ownerId ?? null,
+  });
+}
+
+/** Queues one SUS evaluation for the cloud (idempotent by evaluation id). */
+export async function enqueueSusSync(
+  evaluation: SUSEvaluationRecord,
+  ownerId?: string | null,
+): Promise<void> {
+  if (!evaluation.id?.trim()) return;
+  await enqueueOutboxEntry({
+    kind: 'sus',
+    payloadKey: evaluation.id.trim(),
+    payload: evaluation,
+    ownerId: ownerId ?? null,
+  });
+}
+
+/** Queues one blinded QA duplicate (idempotent by Child_ID). */
+export async function enqueueSpecialistQaSync(qa: SpecialistQADuplicateRecord): Promise<void> {
+  if (!qa.Child_ID?.trim()) return;
+  await enqueueOutboxEntry({
+    kind: 'specialist_qa',
+    payloadKey: qa.Child_ID.trim(),
+    payload: qa,
+    ownerId: null,
+  });
+}
+
+/**
+ * Queues one blinded PHCC verification submission (reference + Visit-2
+ * columns ONLY — no school scores). Idempotent by Child_ID, so a specialist
+ * re-submitting the same child offline replaces the pending payload.
+ */
+export async function enqueuePhccVerificationSync(submission: PhccVerificationSubmission): Promise<void> {
+  if (!submission.childId?.trim()) return;
+  await enqueueOutboxEntry({
+    kind: 'phcc_verification',
+    payloadKey: submission.childId.trim(),
+    payload: submission,
+    ownerId: null,
+  });
+}
+
+/** Number of cloud-bound entries still waiting (due + backing off). */
+export async function getOutboxPendingCount(): Promise<number> {
+  return outboxPendingCount();
+}
+
+/** Snapshot of the queue for diagnostics UIs. */
+export async function listSyncOutbox() {
+  return listOutboxEntries();
+}
+
+/** Supervisor reset hook: drops every queued entry. */
+export async function clearSyncOutbox(): Promise<void> {
+  await clearOutbox();
+}
+
+/** True for JWT/session errors — retrying those needs a fresh sign-in. */
+const isAuthError = (message: string): boolean =>
+  /jwt|401|403|token|expired|session/i.test(message);
+
+export interface SyncOutboxFlushResult {
+  flushed: number;
+  failed: number;
+  remaining: number;
+}
+
+/**
+ * Drains every due outbox entry into Supabase. Network/JWT failures are left
+ * queued with exponential backoff (30s → 16min); a genuine HTTP error from a
+ * target table also retries (the schema migration may simply lag behind).
+ */
+export async function flushSyncOutbox(now = Date.now()): Promise<SyncOutboxFlushResult> {
+  const due = await takeDueOutboxEntries(now);
+  let flushed = 0;
+  let failed = 0;
+
+  for (const entry of due) {
+    try {
+      if (entry.kind === 'record') {
+        const diag = await upsertScreeningRecord(
+          entry.payload as StudentScreeningRecord,
+          entry.ownerId,
+        );
+        // A schema mismatch (dropped columns) is a genuine server error the
+        // migration must fix — keep the entry queued instead of dropping data.
+        if ((diag.droppedColumns?.length ?? 0) > 0) {
+          throw new Error(`schema mismatch: ${diag.droppedColumns?.join(', ')}`);
+        }
+      } else if (entry.kind === 'sus') {
+        await upsertSusEvaluation(entry.payload as SUSEvaluationRecord, entry.ownerId);
+      } else if (entry.kind === 'phcc_verification') {
+        await submitPhccVerification(entry.payload as PhccVerificationSubmission);
+      } else {
+        await upsertSpecialistQaDuplicate(entry.payload as SpecialistQADuplicateRecord);
+      }
+      await markOutboxSucceeded(entry.id);
+      flushed += 1;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      await markOutboxFailed(entry.id, message, now);
+      failed += 1;
+      // Auth failures would loop forever — surface them loudly in the console
+      // while the calm UI keeps showing the pending count.
+      if (isAuthError(message)) console.error('Outbox auth failure:', message);
+    }
+  }
+
+  return { flushed, failed, remaining: await outboxPendingCount() };
 }

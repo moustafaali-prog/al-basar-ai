@@ -10,8 +10,10 @@
  * no account data.
  */
 
+import { resolveSchoolId } from '../constants/protocolV64';
+
 /** Application build label written to every record. */
-export const APP_BUILD_VERSION = 'v5.2';
+export const APP_BUILD_VERSION = 'v6.4';
 
 export interface DeviceEnvironment {
   Device_Model: string;
@@ -80,12 +82,19 @@ export function detectDeviceEnvironment(): DeviceEnvironment {
 /**
  * Stable, non-identifying school code derived from the school name.
  *
+ * Protocol v6.4: a name (or code) matching the frozen 13-entry registry
+ * (`SCH-01..12` + `PILOT-01`) resolves to its official registry id. Unknown
+ * / provisional names fall back to the legacy deterministic hash so a typo
+ * can never silently reassign a school.
+ *
  * Used for cluster analysis in SPSS without exporting the free-text school
  * name (which can be identifying in small communities).
  */
 export function schoolIdFromName(schoolName: string): string {
   const value = (schoolName ?? '').trim();
   if (!value) return '';
+  const registryId = resolveSchoolId(value);
+  if (registryId) return registryId;
   let hash = 0;
   for (let i = 0; i < value.length; i += 1) {
     hash = (hash * 31 + value.charCodeAt(i)) >>> 0;

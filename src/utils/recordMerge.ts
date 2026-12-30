@@ -1,5 +1,6 @@
 import { StudentScreeningRecord } from '../types';
 import { normalizeParticipantId } from './recordIdentity';
+import { normalizeClinicalRecordInvariants } from './clinicalRecordInvariants';
 
 export interface RecordMergeAnalysis {
   additions: StudentScreeningRecord[];
@@ -41,6 +42,9 @@ function isValidRecord(value: unknown): value is StudentScreeningRecord {
     'Paper_LogMAR_OD', 'Paper_LogMAR_OS', 'Paper_LogMAR_Worse',
     'Smart_LogMAR_OD', 'Smart_LogMAR_OS', 'Smart_LogMAR_Worse', 'Smart_IOD_LogMAR',
     'Hirschberg_Asym_mm', 'Hirschberg_Prism_Diopters', 'MRD1_Min_mm',
+    // Official Protocol v6.4 mirror columns (optional on legacy records).
+    'Snellen6m_LogMAR_OD', 'Snellen6m_LogMAR_OS', 'Snellen6m_LogMAR_Worse',
+    'Hirschberg_Nasal_Asym_mm', 'Hirschberg_Prism_Delta',
   ];
   if (clinicalNumbers.some((key) => !isNullableFiniteNumber(record[key]))) return false;
 
@@ -67,7 +71,7 @@ export function parseRecordBackup(text: string): StudentScreeningRecord[] {
   if (rows.some((record) => !isValidRecord(record))) {
     throw new Error('تحتوي النسخة على سجل ناقص أو غير متوافق؛ لم يُستورد أي سجل.');
   }
-  return rows as StudentScreeningRecord[];
+  return (rows as StudentScreeningRecord[]).map(normalizeClinicalRecordInvariants);
 }
 
 function stableSerialize(value: unknown): string {
@@ -86,7 +90,9 @@ export function analyzeRecordMerge(
 ): RecordMergeAnalysis {
   const existingById = new Map<string, StudentScreeningRecord>();
   const conflicts = new Set<string>();
-  for (const record of existing) {
+  const normalizedExisting = existing.map(normalizeClinicalRecordInvariants);
+  const normalizedIncoming = incoming.map(normalizeClinicalRecordInvariants);
+  for (const record of normalizedExisting) {
     const key = normalizeParticipantId(record.Child_ID);
     const prior = existingById.get(key);
     if (prior && stableSerialize(prior) !== stableSerialize(record)) conflicts.add(record.Child_ID.trim());
@@ -96,7 +102,7 @@ export function analyzeRecordMerge(
   const seenIncoming = new Map<string, StudentScreeningRecord>();
   const additions: StudentScreeningRecord[] = [];
   let exactDuplicates = 0;
-  for (const record of incoming) {
+  for (const record of normalizedIncoming) {
     const key = normalizeParticipantId(record.Child_ID);
     const previousImport = seenIncoming.get(key);
     if (previousImport) {
