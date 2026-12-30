@@ -8,8 +8,11 @@ on:
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     permissions:
-      contents: write
+      contents: read
       pages: write
       id-token: write
 
@@ -30,6 +33,12 @@ jobs:
         run: npm run lint
 
       - name: Build production
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_SUPERVISOR_PIN_HASH: ${{ secrets.VITE_SUPERVISOR_PIN_HASH }}
+          VITE_HANDOFF_TOKEN_SECRET: ${{ secrets.VITE_HANDOFF_TOKEN_SECRET }}
+          VITE_BASE: "./"
         run: npm run build
 
       - name: Upload artifact
